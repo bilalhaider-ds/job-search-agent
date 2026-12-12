@@ -50,11 +50,13 @@ export function JobCard({
       animate={{ opacity: 1, y: 0 }}
       exit={{ opacity: 0 }}
       whileHover={prefersReducedMotion ? undefined : { y: -2 }}
+      whileTap={prefersReducedMotion ? undefined : { scale: 0.99 }}
       transition={{
         duration: 0.18,
         ease: [0.16, 1, 0.3, 1],
         delay: prefersReducedMotion || index >= 6 ? 0 : index * 0.025,
       }}
+      className="min-w-0"
     >
       <Card
         as="article"
@@ -63,7 +65,7 @@ export function JobCard({
         onClick={onSelect}
         onKeyDown={handleCardKeyDown}
         aria-label={`${job.job_title} at ${job.company_name}${isSelected ? ' (selected)' : ''}`}
-        className="flex min-h-[224px] cursor-pointer flex-col justify-between p-[var(--space-5)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-accent)] focus-visible:ring-offset-2 focus-visible:ring-offset-[var(--color-surface-canvas)]"
+        className="flex h-full min-h-[224px] min-w-0 cursor-pointer flex-col justify-between p-[var(--space-4)] sm:p-[var(--space-5)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-accent)] focus-visible:ring-offset-2 focus-visible:ring-offset-[var(--color-surface-canvas)]"
       >
         <div>
           <div className="flex items-center justify-between gap-[var(--space-2)]">
@@ -101,7 +103,7 @@ export function JobCard({
                 e.stopPropagation();
                 onToggleSave();
               }}
-              className={`inline-flex h-8 w-8 items-center justify-center rounded-[var(--radius-pill)] border transition-opacity duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-accent)] ${
+              className={`inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-[var(--radius-pill)] border transition-opacity duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-accent)] ${
                 isSelected
                   ? isSaved
                     ? 'border-[var(--color-text-inverse)] bg-[var(--color-text-inverse)] text-[var(--color-surface-inverse)]'
@@ -111,10 +113,20 @@ export function JobCard({
                     : 'border-[var(--color-border-subtle)] bg-[var(--color-surface-card)] text-[var(--color-text-muted)] hover:border-[var(--color-border-strong)] hover:text-[var(--color-text-primary)]'
               }`}
             >
-              <Bookmark
-                className={`h-3.5 w-3.5 ${isSaved ? 'fill-current' : ''}`}
-                aria-hidden="true"
-              />
+              <motion.span
+                key={isSaved ? 'saved' : 'unsaved'}
+                initial={prefersReducedMotion ? { opacity: 0.85 } : { scale: 0.9 }}
+                animate={
+                  prefersReducedMotion ? { opacity: 1 } : { scale: [0.9, 1.08, 1] }
+                }
+                transition={{ duration: 0.18, ease: [0.16, 1, 0.3, 1] }}
+                className="inline-flex items-center justify-center"
+              >
+                <Bookmark
+                  className={`h-3.5 w-3.5 ${isSaved ? 'fill-current' : ''}`}
+                  aria-hidden="true"
+                />
+              </motion.span>
             </button>
           </div>
 
@@ -195,7 +207,7 @@ export function JobCard({
         >
           <span
             title={job.location}
-            className={`truncate text-[length:var(--type-meta)] ${
+            className={`min-w-0 flex-1 truncate text-[length:var(--type-meta)] ${
               isSelected
                 ? 'text-[var(--color-text-inverse-muted)]'
                 : 'text-[var(--color-text-muted)]'
@@ -211,7 +223,7 @@ export function JobCard({
               rel="noopener noreferrer"
               onClick={(e) => e.stopPropagation()}
               aria-label={`Apply for ${job.job_title} at ${job.company_name} (opens in a new tab)`}
-              className={`inline-flex shrink-0 items-center gap-1 rounded-[var(--radius-pill)] px-[var(--space-4)] py-1.5 text-[length:var(--type-meta)] font-semibold transition-opacity duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-accent)] focus-visible:ring-offset-2 ${
+              className={`inline-flex min-h-[34px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[var(--radius-pill)] px-[var(--space-4)] py-1.5 text-[length:var(--type-meta)] font-semibold transition-opacity duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-accent)] focus-visible:ring-offset-2 ${
                 isSelected
                   ? 'bg-[var(--color-text-inverse)] text-[var(--color-surface-inverse)] hover:opacity-90'
                   : 'bg-[var(--color-accent)] text-[var(--color-accent-text)] hover:bg-[var(--color-accent-hover)]'

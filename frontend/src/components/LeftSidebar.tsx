@@ -1,3 +1,4 @@
+import { motion, useReducedMotion } from 'framer-motion';
 import { AlertCircle, Check, X } from 'lucide-react';
 import { useState, type FormEvent } from 'react';
 import type { JobTypeOption, LocationMode } from '../types/job';
@@ -36,6 +37,7 @@ export function LeftSidebar({
   onResetRefinements,
   onResetFilters,
 }: LeftSidebarProps) {
+  const prefersReducedMotion = useReducedMotion();
   const [refinementInput, setRefinementInput] = useState('');
   const [refinementError, setRefinementError] = useState<string | null>(null);
 
@@ -59,7 +61,7 @@ export function LeftSidebar({
   return (
     <aside
       aria-label="Search refinement and filters"
-      className="w-full shrink-0 space-y-[var(--space-4)] lg:w-[272px]"
+      className="grid w-full shrink-0 grid-cols-1 gap-[var(--space-4)] md:grid-cols-2 lg:sticky lg:top-[var(--space-5)] lg:w-[272px] lg:grid-cols-1"
     >
       <Card as="section" className="p-[var(--space-5)]">
         <div className="flex items-center justify-between gap-2">
@@ -89,25 +91,45 @@ export function LeftSidebar({
                 type="button"
                 aria-pressed={locationMode === 'dual'}
                 onClick={() => onLocationModeChange('dual')}
-                className={`rounded-[var(--radius-pill)] px-[var(--space-2)] py-[var(--space-1)] text-[length:var(--type-meta)] font-semibold transition-opacity duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-accent)] ${
+                className={`relative rounded-[var(--radius-pill)] px-[var(--space-2)] py-[var(--space-1)] text-[length:var(--type-meta)] font-semibold transition-opacity duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-accent)] ${
                   locationMode === 'dual'
-                    ? 'bg-[var(--color-accent)] text-[var(--color-accent-text)]'
+                    ? 'text-[var(--color-accent-text)]'
                     : 'text-[var(--color-text-muted)] hover:text-[var(--color-text-primary)]'
                 }`}
               >
-                PK + Remote
+                {locationMode === 'dual' && (
+                  <motion.span
+                    layoutId="location-mode-pill"
+                    transition={{
+                      duration: prefersReducedMotion ? 0.01 : 0.18,
+                      ease: [0.16, 1, 0.3, 1],
+                    }}
+                    className="absolute inset-0 rounded-[var(--radius-pill)] bg-[var(--color-accent)]"
+                  />
+                )}
+                <span className="relative z-10">PK + Remote</span>
               </button>
               <button
                 type="button"
                 aria-pressed={locationMode === 'remote_only'}
                 onClick={() => onLocationModeChange('remote_only')}
-                className={`rounded-[var(--radius-pill)] px-[var(--space-2)] py-[var(--space-1)] text-[length:var(--type-meta)] font-semibold transition-opacity duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-accent)] ${
+                className={`relative rounded-[var(--radius-pill)] px-[var(--space-2)] py-[var(--space-1)] text-[length:var(--type-meta)] font-semibold transition-opacity duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-accent)] ${
                   locationMode === 'remote_only'
-                    ? 'bg-[var(--color-accent)] text-[var(--color-accent-text)]'
+                    ? 'text-[var(--color-accent-text)]'
                     : 'text-[var(--color-text-muted)] hover:text-[var(--color-text-primary)]'
                 }`}
               >
-                Remote Only
+                {locationMode === 'remote_only' && (
+                  <motion.span
+                    layoutId="location-mode-pill"
+                    transition={{
+                      duration: prefersReducedMotion ? 0.01 : 0.18,
+                      ease: [0.16, 1, 0.3, 1],
+                    }}
+                    className="absolute inset-0 rounded-[var(--radius-pill)] bg-[var(--color-accent)]"
+                  />
+                )}
+                <span className="relative z-10">Remote Only</span>
               </button>
             </div>
           </div>

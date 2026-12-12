@@ -1,6 +1,7 @@
 # Secrets & API Keys
 .env
 .env.*
+.streamlit/secrets.toml
 
 # Virtual Environments
 .venv/
@@ -23,3 +24,7 @@ build/
 # Frontend / Node
 node_modules/
 frontend/dist/
+
+# Runtime SQLite Quota Store
+usage_quota.db
+usage_quota.db-*

@@ -1,3 +1,5 @@
+import { Lock } from 'lucide-react';
+
 function GitHubIcon() {
   return (
     <svg
@@ -28,7 +30,17 @@ function LinkedInIcon() {
   );
 }
 
-export function Footer() {
+interface FooterProps {
+  isOwnerUnlimited: boolean;
+  onOpenOwnerUnlock: () => void;
+  onOwnerLogout: () => void;
+}
+
+export function Footer({
+  isOwnerUnlimited,
+  onOpenOwnerUnlock,
+  onOwnerLogout,
+}: FooterProps) {
   return (
     <footer className="mt-[var(--space-8)] border-t border-[var(--color-border-subtle)] bg-[var(--color-surface-card)]">
       <div className="mx-auto flex max-w-7xl flex-col items-center justify-between gap-[var(--space-3)] px-[var(--space-4)] py-[var(--space-5)] text-[length:var(--type-meta)] text-[var(--color-text-muted)] sm:flex-row sm:px-[var(--space-6)] lg:px-[var(--space-8)]">
@@ -47,7 +59,7 @@ export function Footer() {
           </span>
         </p>
 
-        <nav aria-label="Bilal Haider social profiles" className="flex items-center gap-[var(--space-2)]">
+        <nav aria-label="Bilal Haider social profiles and owner access" className="flex flex-wrap items-center justify-center gap-[var(--space-2)]">
           <a
             href="https://github.com/bilalhaider-ds"
             target="_blank"
@@ -69,6 +81,17 @@ export function Footer() {
             <LinkedInIcon />
             <span>LinkedIn</span>
           </a>
+
+          <button
+            type="button"
+            onClick={isOwnerUnlimited ? onOwnerLogout : onOpenOwnerUnlock}
+            aria-label={isOwnerUnlimited ? 'Sign out of owner mode' : 'Owner unlock'}
+            title={isOwnerUnlimited ? 'Sign out of owner mode' : 'Owner unlock'}
+            className="inline-flex items-center gap-1 rounded-[var(--radius-pill)] border border-[var(--color-border-subtle)] bg-[var(--color-surface-card)] px-[var(--space-2)] py-1.5 text-[length:var(--type-meta)] text-[var(--color-text-muted)] transition-opacity duration-150 hover:border-[var(--color-border-strong)] hover:text-[var(--color-text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-accent)] focus-visible:ring-offset-2"
+          >
+            <Lock className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>{isOwnerUnlimited ? 'Lock' : 'Owner'}</span>
+          </button>
         </nav>
       </div>
     </footer>

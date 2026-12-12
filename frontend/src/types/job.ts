@@ -18,6 +18,14 @@ export interface JobListing {
   apply_link: string;
 }
 
+export interface QuotaStatus {
+  unlimited: boolean;
+  limit: number | null;
+  used: number;
+  remaining: number | null;
+  resets_at: string | null;
+}
+
 export interface SearchFilters {
   query: string;
   jobTypes: JobTypeOption[];
@@ -31,9 +39,11 @@ export interface SearchResultsPayload {
   datePosted: DatePostedOption;
   pakistanJobs: JobListing[];
   remoteJobs: JobListing[];
+  quota?: QuotaStatus;
 }
 
 export interface ApiErrorBody {
   code?: string;
   message?: string;
+  quota?: QuotaStatus;
 }

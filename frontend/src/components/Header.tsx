@@ -15,6 +15,7 @@ interface HeaderProps {
   savedCount: number;
   isLoading: boolean;
   onSelectTab: (tab: JobTab) => void;
+  onGoHome: () => void;
   onResetAll: () => void;
 }
 
@@ -29,6 +30,7 @@ export function Header({
   savedCount,
   isLoading,
   onSelectTab,
+  onGoHome,
   onResetAll,
 }: HeaderProps) {
   const prefersReducedMotion = useReducedMotion();
@@ -52,14 +54,22 @@ export function Header({
 
   return (
     <header className="border-b border-[var(--color-border-subtle)] bg-[var(--color-surface-card)]">
-      <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-[var(--space-4)] px-[var(--space-4)] py-[var(--space-3)] sm:px-[var(--space-6)] lg:px-[var(--space-8)]">
-        <div className="flex items-center gap-[var(--space-3)]">
-          <div className="flex h-9 w-9 items-center justify-center rounded-[var(--radius-pill)] bg-[var(--color-accent)] text-[var(--color-accent-text)]">
-            <Briefcase className="h-4 w-4" aria-hidden="true" />
-          </div>
-          <span className="text-[length:var(--type-title)] font-bold tracking-tight text-[var(--color-text-primary)]">
-            RoleBridge
-          </span>
+      <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-[var(--space-3)] px-[var(--space-3)] py-[var(--space-3)] sm:px-[var(--space-6)] lg:px-[var(--space-8)]">
+        <div className="flex min-w-0 items-center gap-[var(--space-2)] sm:gap-[var(--space-3)]">
+          <button
+            type="button"
+            onClick={onGoHome}
+            aria-label="RoleBridge home"
+            title="Go to Home"
+            className="inline-flex cursor-pointer items-center gap-[var(--space-2)] rounded-[var(--radius-sm)] transition-opacity duration-150 hover:opacity-80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-accent)] focus-visible:ring-offset-2 focus-visible:ring-offset-[var(--color-surface-card)] sm:gap-[var(--space-3)]"
+          >
+            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-[var(--radius-pill)] bg-[var(--color-accent)] text-[var(--color-accent-text)]">
+              <Briefcase className="h-4 w-4" aria-hidden="true" />
+            </div>
+            <span className="text-[length:var(--type-title)] font-bold tracking-tight text-[var(--color-text-primary)]">
+              RoleBridge
+            </span>
+          </button>
           <span className="hidden lg:inline-flex items-center gap-[var(--space-3)]">
             <span
               aria-hidden="true"
@@ -74,7 +84,7 @@ export function Header({
         <nav
           role="tablist"
           aria-label="Job categories"
-          className="order-3 grid w-full grid-cols-3 rounded-[var(--radius-pill)] border border-[var(--color-border-subtle)] bg-[var(--color-surface-subtle)] p-[var(--space-1)] sm:order-2 sm:w-auto sm:min-w-[340px]"
+          className="relative order-3 grid w-full grid-cols-3 rounded-[var(--radius-pill)] border border-[var(--color-border-subtle)] bg-[var(--color-surface-subtle)] p-[var(--space-1)] md:order-2 md:w-auto md:min-w-[330px]"
         >
           {tabs.map((tab) => {
             const isSelected = activeTab === tab.id;
@@ -89,7 +99,7 @@ export function Header({
                 tabIndex={isSelected ? 0 : -1}
                 onClick={() => onSelectTab(tab.id)}
                 onKeyDown={(e) => handleTabKeyDown(e, tab.id)}
-                className={`relative inline-flex items-center justify-center gap-1.5 rounded-[var(--radius-pill)] px-[var(--space-3)] py-[var(--space-1)] text-[length:var(--type-body)] font-medium transition-opacity duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-accent)] focus-visible:ring-offset-1 ${
+                className={`relative inline-flex items-center justify-center gap-1 whitespace-nowrap rounded-[var(--radius-pill)] px-[var(--space-2)] py-1.5 text-[length:var(--type-meta)] font-medium transition-opacity duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-accent)] focus-visible:ring-offset-1 sm:px-[var(--space-3)] sm:text-[length:var(--type-body)] ${
                   isSelected
                     ? 'text-[var(--color-accent-text)]'
                     : 'text-[var(--color-text-muted)] hover:text-[var(--color-text-primary)]'
@@ -114,7 +124,7 @@ export function Header({
           })}
         </nav>
 
-        <div className="order-2 flex items-center gap-[var(--space-2)] sm:order-3">
+        <div className="order-2 flex items-center gap-[var(--space-2)] md:order-3">
           <button
             type="button"
             onClick={onToggleTheme}
@@ -155,9 +165,10 @@ export function Header({
             onClick={onResetAll}
             disabled={isLoading}
             aria-label="Reset search and session"
+            className="px-[var(--space-3)]"
           >
             <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
-            <span>Reset</span>
+            <span className="hidden sm:inline">Reset</span>
           </Button>
         </div>
       </div>

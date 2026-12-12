@@ -10,10 +10,15 @@ const QUICK_LAUNCH_ROLES = [
 
 interface LaunchpadProps {
   searchBar: ReactNode;
+  isQuotaExhausted: boolean;
   onQuickLaunch: (role: string) => void;
 }
 
-export function Launchpad({ searchBar, onQuickLaunch }: LaunchpadProps) {
+export function Launchpad({
+  searchBar,
+  isQuotaExhausted,
+  onQuickLaunch,
+}: LaunchpadProps) {
   return (
     <section
       aria-label="Search launchpad"
@@ -41,8 +46,14 @@ export function Launchpad({ searchBar, onQuickLaunch }: LaunchpadProps) {
           <button
             key={role}
             type="button"
+            disabled={isQuotaExhausted}
+            title={
+              isQuotaExhausted
+                ? 'Daily search limit reached — resets at 00:00 UTC'
+                : undefined
+            }
             onClick={() => onQuickLaunch(role)}
-            className="rounded-[var(--radius-pill)] border border-[var(--color-border-subtle)] bg-[var(--color-surface-card)] px-[var(--space-3)] py-1.5 text-[length:var(--type-meta)] font-medium text-[var(--color-text-primary)] shadow-[var(--shadow-card)] transition-opacity duration-150 hover:border-[var(--color-border-strong)] hover:bg-[var(--color-surface-subtle)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-accent)] focus-visible:ring-offset-2 focus-visible:ring-offset-[var(--color-surface-canvas)]"
+            className="rounded-[var(--radius-pill)] border border-[var(--color-border-subtle)] bg-[var(--color-surface-card)] px-[var(--space-3)] py-1.5 text-[length:var(--type-meta)] font-medium text-[var(--color-text-primary)] shadow-[var(--shadow-card)] transition-opacity duration-150 hover:border-[var(--color-border-strong)] hover:bg-[var(--color-surface-subtle)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-accent)] focus-visible:ring-offset-2 focus-visible:ring-offset-[var(--color-surface-canvas)] disabled:cursor-not-allowed disabled:opacity-50"
           >
             {role}
           </button>
