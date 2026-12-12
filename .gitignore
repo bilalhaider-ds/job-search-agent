@@ -1,0 +1,21 @@
+# Secrets & API Keys
+.env
+.env.*
+
+# Virtual Environments
+.venv/
+venv/
+
+# Python Cache & Build Files
+__pycache__/
+*.py[cod]
+*.egg-info/
+dist/
+build/
+
+# Local Editor Settings
+.vscode/
+
+# Logs & OS Files
+*.log
+.DS_Store
