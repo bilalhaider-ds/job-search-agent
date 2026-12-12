@@ -1,26 +1,50 @@
+<div align="center">
+
 # Job Search Agent
 
-A conversational, terminal-based assistant for finding technology jobs. Describe the roles and locations you care about, and the agent searches live listings, applies practical filters, removes duplicate application links, and presents the results in a readable format.
+**Find technology jobs in Pakistan and worldwide — through a simple terminal conversation.**
 
-It covers software engineering, data and AI, cloud and infrastructure, cybersecurity, QA, product, and other technology roles.
+[![Python](https://img.shields.io/badge/Python-3.12+-3776AB?logo=python&logoColor=white)](https://www.python.org/)
+[![uv](https://img.shields.io/badge/Package%20Manager-uv-DE5FE9?logo=uv&logoColor=white)](https://docs.astral.sh/uv/)
+[![LangChain](https://img.shields.io/badge/Powered%20by-LangChain-1C3C3C)](https://www.langchain.com/)
+[![License](https://img.shields.io/badge/License-Unspecified-lightgrey)](#license)
 
-## What it can do
+[Features](#-features) • [Quick Start](#-quick-start) • [How It Works](#-how-it-works) • [Configuration](#-configuration) • [Troubleshooting](#-troubleshooting)
 
-- Search by role, country, remote preference, employment type, and posting date.
-- Look for both on-site or hybrid jobs in Pakistan and remote opportunities worldwide when that fits your request.
-- Return useful listing details, including company, location, work mode, salary when available, posting time, source, and application link.
-- Ask for missing search criteria instead of searching without a role.
-- Retry transient API failures, cache repeated searches during a session, and limit duplicate application links.
+</div>
 
-Job availability and listing details depend on the search API. The agent reports returned listings; it does not guarantee that a job is still open.
+---
 
-## Requirements
+## Overview
 
-- Python 3.12 or newer
-- [uv](https://docs.astral.sh/uv/)
-- An API key for [OpenWebNinja JSearch](https://www.openwebninja.com/) and an API key for [OpenRouter](https://openrouter.ai/)
+**Job Search Agent** is a conversational, terminal-based assistant that helps you discover technology jobs with less repetitive searching.
 
-## Quick start
+Tell it the role, experience level, work mode, and location you want. It searches live listings through JSearch, adds practical filters, removes duplicate application links, and presents clear, grounded results without inventing listings.
+
+> **Best for:** software developers, data professionals, cloud engineers, cybersecurity specialists, QA engineers, and anyone exploring technology careers.
+
+## ✨ Features
+
+| | Feature | Description |
+|---:|---|---|
+| 🎯 | **Role-aware search** | Supports software, data and AI, cloud, cybersecurity, QA, product, and specialized technology roles |
+| 🌍 | **Dual-location strategy** | Finds Pakistan-based on-site or hybrid jobs and remote opportunities worldwide |
+| 🔎 | **Flexible filters** | Narrow searches by country, city, remote work, employment type, and posting date |
+| 🔗 | **Clean results** | Removes duplicate application links and includes apply links from returned listings |
+| 💬 | **Interactive intake** | Asks for missing search details instead of running an unclear query |
+| ⚡ | **Reliable retrieval** | Uses retries for transient failures and caches repeated searches during a session |
+| 🛡️ | **Grounded output** | Lists only jobs returned by the search API — no fabricated listings |
+
+## 🚀 Quick Start
+
+### Prerequisites
+
+- Python **3.12+**
+- [uv](https://docs.astral.sh/uv/getting-started/installation/) package manager
+- An [OpenWebNinja JSearch API key](https://www.openwebninja.com/)
+- An [OpenRouter API key](https://openrouter.ai/)
+
+### Installation
 
 ```bash
 git clone https://github.com/bilalhaider-ds/job-search-agent.git
@@ -28,49 +52,156 @@ cd job-search-agent
 uv sync
 ```
 
+### Environment Setup
+
 Create a `.env` file in the project root:
 
 ```dotenv
 JSEARCH_API_KEY=your_openwebninja_api_key
 OPENROUTER_API_KEY=your_openrouter_api_key
-# Optional; defaults to nvidia/nemotron-3.5-lightning:free
+
+# Optional — this is the default model
 LLM_MODEL=nvidia/nemotron-3.5-lightning:free
 ```
 
-Start the agent:
+> 🔐 Never commit `.env` or share API keys. The repository ignores `.env` and `.env.*` files.
+
+### Run the Agent
 
 ```bash
 uv run python search_agent_project.py
 ```
 
-The agent opens with questions about your target role, experience or job type, and preferred location. For example, you can ask for **mid-level data engineering roles in Lahore**, **remote AI/ML jobs**, or **full-time DevOps roles**. Type `reset` to start a fresh search or `exit` to quit.
+The agent will ask for:
 
-## Search behavior
+1. The technology field or role you want
+2. Experience level or employment type
+3. Your preferred Pakistani city or a remote/global search
 
-When you have not specified a tech role, the agent asks what you are looking for before searching. Unless you request a different location or only one work mode, it aims to search both physical/on-site or hybrid opportunities in Pakistan and remote jobs worldwide. You can narrow a search to a city, country, remote work, employment type, or posting date.
+## 💬 Example Conversations
 
-The search tool supports full-time, contract, part-time, and internship filters, and posting-date filters for today, the last three days, the last week, or the last month. Individual searches return up to 30 listings. Searches are subject to an eight-call limit per conversation turn.
+```text
+You > I am looking for junior Python developer jobs in Karachi.
 
-## Configuration and privacy
+You > Find remote AI and machine learning roles worldwide.
 
-Keep API keys in `.env`; do not commit them. The repository's `.gitignore` excludes `.env` files. Search requests go to OpenWebNinja JSearch, and model requests go to OpenRouter. Review those providers' terms and privacy policies before use.
+You > Search for full-time DevOps and cloud engineering jobs in Pakistan.
 
-## Troubleshooting
+You > Show me cybersecurity internships.
+```
 
-- **Missing API key:** Check that `.env` is in the repository root and that both `JSEARCH_API_KEY` and `OPENROUTER_API_KEY` are set.
-- **No results:** Try a broader role name or a less restrictive posting-date filter. Results vary with the search provider's data.
-- **Model/tool errors:** Check your OpenRouter key and access to the model configured in `LLM_MODEL`.
+| Command | Action |
+|---|---|
+| `reset` | Clear the session search history and start again |
+| `exit` | Close the agent |
+| `quit` | Close the agent |
+| `q` | Close the agent |
 
-## Project layout
+## 🧭 How It Works
+
+```mermaid
+flowchart LR
+    A[You describe your search] --> B[Agent gathers role and location]
+    B --> C{Search mode}
+    C -->|Pakistan| D[Physical / on-site / hybrid search]
+    C -->|Global| E[Remote job search]
+    D --> F[JSearch API]
+    E --> F
+    F --> G[Clean, deduplicate, and format results]
+    G --> H[Terminal response]
+```
+
+### Default Search Strategy
+
+- **Pakistan:** searches physical, on-site, and hybrid opportunities with `country="pk"`
+- **Remote:** searches worldwide and major regions unless you specify another location
+- **Recency:** defaults to the last week, with fallbacks to broader date ranges
+- **Results:** returns up to 30 listings per search
+- **Budget:** limits searches to eight tool calls per conversation turn
+
+For a clearer search, include a city or country, an experience level, and a work mode in your request.
+
+## ⚙️ Configuration
+
+| Variable | Required | Default | Purpose |
+|---|:---:|---|---|
+| `JSEARCH_API_KEY` | Yes | — | Authenticates requests to OpenWebNinja JSearch |
+| `OPENROUTER_API_KEY` | Yes | — | Authenticates model requests through OpenRouter |
+| `LLM_MODEL` | No | `nvidia/nemotron-3.5-lightning:free` | Selects the OpenRouter model |
+
+Supported job-type filters:
+
+```text
+FULLTIME  CONTRACTOR  PARTTIME  INTERN
+```
+
+Supported posting-date filters:
+
+```text
+all  today  3days  week  month
+```
+
+## 🗂️ Project Structure
 
 ```text
 .
-├── search_agent_project.py   # Interactive agent and job-search tool
-├── src/job_search_agent/     # Python package
-├── pyproject.toml            # Project metadata and dependencies
-└── uv.lock                  # Locked dependency versions
+├── search_agent_project.py       # Interactive agent and JSearch tool
+├── src/
+│   └── job_search_agent/
+│       └── __init__.py           # Package entry placeholder
+├── pyproject.toml                # Project metadata and dependencies
+├── uv.lock                       # Reproducible dependency versions
+├── .python-version               # Python version
+└── .gitignore                    # Local secrets and generated files
 ```
+
+## 🔧 Troubleshooting
+
+<details>
+<summary><strong>Missing API key error</strong></summary>
+
+Confirm that `.env` is in the repository root and both required variables are set:
+
+```dotenv
+JSEARCH_API_KEY=your_key
+OPENROUTER_API_KEY=your_key
+```
+
+</details>
+
+<details>
+<summary><strong>No jobs returned</strong></summary>
+
+Try a broader role title, remove a restrictive city or country, or use `date_posted="month"`. Availability depends on the JSearch provider's live data.
+
+</details>
+
+<details>
+<summary><strong>OpenRouter or model error</strong></summary>
+
+Verify that your OpenRouter key is valid and that the model in `LLM_MODEL` is available to your account.
+
+</details>
+
+<details>
+<summary><strong>The package command does not start the interactive agent</strong></summary>
+
+The current package entry is a placeholder. Start the implemented agent explicitly:
+
+```bash
+uv run python search_agent_project.py
+```
+
+</details>
+
+## Privacy and API Services
+
+The agent sends search queries to **OpenWebNinja JSearch** and model prompts to **OpenRouter**. Do not include confidential or sensitive information in prompts. Review both providers' terms and privacy policies before use.
 
 ## License
 
-No license is currently specified in this repository. Contact the repository owner before redistributing or reusing this project.
+<div align="center">
+
+No license is currently specified in this repository. **Contact the repository owner before redistributing or reusing the project.**
+
+</div>
