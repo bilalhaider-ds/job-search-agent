@@ -19,3 +19,7 @@ build/
 # Logs & OS Files
 *.log
 .DS_Store
+
+# Frontend / Node
+node_modules/
+frontend/dist/

@@ -8,12 +8,14 @@ authors = [
 ]
 requires-python = ">=3.12"
 dependencies = [
+    "fastapi>=0.168.0",
     "langchain>=1.6.0",
     "langchain-core>=1.9.4",
     "langchain-nvidia-ai-endpoints>=1.5.0",
     "langchain-openai>=1.8.9",
     "python-dotenv>=1.2.4",
     "requests>=2.34.2",
+    "uvicorn>=0.56.0",
 ]
 
 [project.scripts]
