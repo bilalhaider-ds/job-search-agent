@@ -860,6 +860,13 @@ _NOISE_ROLE_EXCLUDE: tuple[str, ...] = (
     "service desk",
     "recruiter",
     "talent acquisition",
+    "business development",
+    "handelsvertreter",
+    "vertrieb",
+    "copywriter",
+    "clinical scientist",
+    "data centre",
+    "data center",
 )
 
 
@@ -973,31 +980,36 @@ def _score_fallback_job(
     desc_l = desc_text.lower()
 
     if specific_tokens:
-        spec_score = 0
-        for tok in specific_tokens:
-            if _contains_word(title_l, tok):
-                spec_score += 120
-            elif _contains_word(tags_l, tok):
-                spec_score += 60
-            elif _contains_word(desc_l, tok):
-                spec_score += 25
-            elif tok == "full-stack" and _contains_word(f"{title_l} {tags_l}", "full stack"):
-                spec_score += 100
-
-        if spec_score == 0:
-            for syn in synonyms:
-                if _contains_word(title_l, syn):
-                    spec_score += 55
-                elif _contains_word(tags_l, syn):
-                    spec_score += 30
-                elif _contains_word(desc_l, syn):
-                    spec_score += 12
-
-        # Strictly reject unrelated jobs that only share generic words like "Developer"
-        if spec_score == 0:
+        if any(noise in title_l for noise in _NOISE_ROLE_EXCLUDE):
             return 0
 
-        if "software" in specific_tokens and any(noise in title_l for noise in _NOISE_ROLE_EXCLUDE):
+        spec_score = 0
+        matched_specific_count = 0
+        for tok in specific_tokens:
+            tok_syns = _STACK_SYNONYMS.get(tok, ())
+            tok_hit = 0
+            if _contains_word(title_l, tok):
+                tok_hit = 120
+            elif _contains_word(tags_l, tok):
+                tok_hit = 60
+            elif _contains_word(desc_l, tok):
+                tok_hit = 25
+            elif tok == "full-stack" and _contains_word(f"{title_l} {tags_l}", "full stack"):
+                tok_hit = 100
+            else:
+                for syn in tok_syns:
+                    if _contains_word(title_l, syn):
+                        tok_hit = max(tok_hit, 55)
+                    elif _contains_word(tags_l, syn):
+                        tok_hit = max(tok_hit, 30)
+                    elif _contains_word(desc_l, syn):
+                        tok_hit = max(tok_hit, 12)
+            if tok_hit > 0:
+                matched_specific_count += 1
+                spec_score += tok_hit
+
+        # For multi-word tech titles (e.g. "Data Scientist"), require ALL core domain tokens
+        if matched_specific_count < len(specific_tokens):
             return 0
 
         role_bonus = sum(5 for rt in role_tokens if _contains_word(title_l, rt))
@@ -1023,7 +1035,7 @@ def _matches_emp_types(job: dict[str, str], emp_type: JobTypeLiteral | None) -> 
 def _fetch_remotive_jobs(query: str) -> tuple[list[tuple[int, dict[str, str]]], bool]:
     specific, role_tokens, synonyms = _split_query_tokens(query)
     search_term = " ".join(specific) if specific else query.strip()
-    cache_key = ("provider_remotive_v3", search_term.lower(), tuple(role_tokens))
+    cache_key = ("provider_remotive_v4", search_term.lower(), tuple(role_tokens))
     cached = _read_global_cache(cache_key)
     if cached is not None:
         return [(int(item.get("_score", 10)), {k: v for k, v in item.items() if k != "_score"}) for item in cached], False
