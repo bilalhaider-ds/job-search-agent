@@ -19,6 +19,7 @@ st.set_page_config(
 _SECRET_KEYS = (
     "JSEARCH_API_KEY",
     "SERPAPI_KEY",
+    "SEARCHAPI_KEY",
     "OPENROUTER_API_KEY",
     "LLM_MODEL",
     "LLM_FALLBACK_MODEL",
@@ -31,6 +32,8 @@ _SECRET_KEYS = (
     "JOBICY_URL",
     "ARBEITNOW_URL",
     "SERPAPI_URL",
+    "SKILLZDUNYA_URL",
+    "SEARCHAPI_URL",
 )
 try:
     for _key in _SECRET_KEYS:

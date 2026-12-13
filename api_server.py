@@ -61,6 +61,7 @@ DAILY_REFINE_LIMIT = _parse_positive_int_env("DAILY_REFINE_LIMIT", 15)
 TRUST_PROXY = (os.getenv("TRUST_PROXY", "false").strip().lower() == "true")
 OWNER_PASSKEY = (os.getenv("OWNER_PASSKEY") or "").strip()
 SERPAPI_KEY = (os.getenv("SERPAPI_KEY") or "").strip()
+SEARCHAPI_KEY = (os.getenv("SEARCHAPI_KEY") or "").strip()
 JSEARCH_COOLDOWN_SECONDS = _parse_positive_int_env("JSEARCH_COOLDOWN_SECONDS", 300)
 PUBLIC_FEED_TIMEOUT_SECONDS = 12
 COOKIE_SECURE = (os.getenv("COOKIE_SECURE", "false").strip().lower() == "true")
@@ -805,6 +806,8 @@ REMOTIVE_URL = _safe_https_env_url("REMOTIVE_URL", "https://remotive.com/api/rem
 JOBICY_URL = _safe_https_env_url("JOBICY_URL", "https://jobicy.com/api/v2/remote-jobs")
 ARBEITNOW_URL = _safe_https_env_url("ARBEITNOW_URL", "https://www.arbeitnow.com/api/job-board-api")
 SERPAPI_URL = _safe_https_env_url("SERPAPI_URL", "https://serpapi.com/search.json")
+SKILLZDUNYA_URL = _safe_https_env_url("SKILLZDUNYA_URL", "https://skillzdunya.com/api/v1/jobs")
+SEARCHAPI_URL = _safe_https_env_url("SEARCHAPI_URL", "https://www.searchapi.io/api/v1/search")
 
 _GENERIC_ROLE_TOKENS: frozenset[str] = frozenset(
     {
@@ -1319,6 +1322,497 @@ def _fetch_serpapi_jobs(
     return results, True
 
 
+def _fetch_searchapi_jobs(
+    query: str,
+    *,
+    is_pakistan: bool,
+    city: str = "",
+) -> tuple[list[dict[str, str]], bool]:
+    """Optional SearchApi.io Google Jobs fallback (email/GitHub signup, no phone OTP)."""
+    api_key = (os.getenv("SEARCHAPI_KEY") or SEARCHAPI_KEY or "").strip()
+    if not api_key:
+        return [], False
+
+    loc_param = (
+        f"{city}, Pakistan"
+        if (is_pakistan and city)
+        else ("Pakistan" if is_pakistan else None)
+    )
+    q_param = (
+        query
+        if is_pakistan
+        else (f"{query} remote" if "remote" not in query.lower() else query)
+    )
+    cache_key = (
+        "provider_searchapi_v1",
+        q_param.lower(),
+        loc_param or "global",
+        is_pakistan,
+    )
+    cached = _read_global_cache(cache_key)
+    if cached is not None:
+        return cached, False
+
+    params: dict[str, str] = {
+        "engine": "google_jobs",
+        "q": q_param,
+        "hl": "en",
+        "gl": "pk" if is_pakistan else "us",
+        "api_key": api_key,
+    }
+    if loc_param:
+        params["location"] = loc_param
+
+    try:
+        r = requests.get(
+            SEARCHAPI_URL,
+            params=params,
+            headers={"User-Agent": "RoleBridge/1.0"},
+            timeout=PUBLIC_FEED_TIMEOUT_SECONDS,
+        )
+    except requests.RequestException as exc:
+        logger.warning("Upstream error source=searchapi summary=%s", type(exc).__name__)
+        return [], True
+
+    if not r.ok:
+        logger.warning("Upstream error source=searchapi status=%s", r.status_code)
+        return [], True
+
+    results: list[dict[str, str]] = []
+    for item in r.json().get("jobs") or []:
+        ext = item.get("detected_extensions") or {}
+        apply_links = item.get("apply_links") or item.get("apply_options") or []
+        raw_link = str(item.get("apply_link") or "").strip()
+        first_source = ""
+        if isinstance(apply_links, list) and apply_links and isinstance(apply_links[0], dict):
+            if not raw_link:
+                raw_link = str(apply_links[0].get("link") or "").strip()
+            first_source = str(
+                apply_links[0].get("source") or apply_links[0].get("title") or ""
+            ).strip()
+        if not raw_link:
+            raw_link = str(item.get("sharing_link") or item.get("share_link") or "").strip()
+
+        via = str(item.get("via") or "").strip()
+        if via.lower().startswith("via "):
+            via = via[4:].strip()
+
+        is_wfh = bool(ext.get("work_from_home"))
+        work_mode = "Remote" if (not is_pakistan or is_wfh) else "On-site / Hybrid"
+        schedule_val = ext.get("schedule") or ext.get("schedule_type")
+
+        results.append(
+            {
+                "job_title": str(item.get("title") or "").strip() or "Not specified",
+                "company_name": str(item.get("company_name") or "").strip() or "Not specified",
+                "location": str(item.get("location") or "").strip()
+                or ("Pakistan" if is_pakistan else "Remote"),
+                "work_mode": work_mode,
+                "job_type": _normalize_job_type(schedule_val),
+                "salary": str(ext.get("salary") or "").strip() or "Not specified",
+                "posted_time": str(ext.get("posted_at") or "").strip() or "Not specified",
+                "source": via or first_source or "Google Jobs",
+                "apply_link": _safe_http_apply_link(raw_link),
+            }
+        )
+
+    _write_global_cache(cache_key, results)
+    return results, True
+
+
+_SKILLZDUNYA_NON_TECH_EXCLUDE: tuple[str, ...] = (
+    "clinical psychologist",
+    "psychologist",
+    "intern teacher",
+    "school teacher",
+    "vice principal",
+    "associate professor",
+    "assistant professor",
+    "medical officer",
+    "registrar (",
+    "staff nurse",
+    "lady health",
+    "security guard",
+    "naib qasid",
+    "chowkidar",
+    "lift operator",
+    "real estate acquisition",
+    "hr executive",
+    "human resources",
+    "civil engineer",
+    "assistant engineer civil",
+    "mechanical engineer",
+    "accountant",
+    "stenotypist",
+    "constable",
+    "sub-inspector",
+    "housekeeping",
+)
+
+_SKILLZDUNYA_TECH_MARKERS: tuple[str, ...] = (
+    "software",
+    "developer",
+    "programmer",
+    "coder",
+    "python",
+    "django",
+    "fastapi",
+    "flask",
+    "react",
+    "angular",
+    "vue",
+    "node",
+    "javascript",
+    "typescript",
+    "next.js",
+    "full stack",
+    "full-stack",
+    "fullstack",
+    "frontend",
+    "backend",
+    "devops",
+    "sre",
+    "cloud",
+    "kubernetes",
+    "docker",
+    "cyber",
+    "cybersecurity",
+    "vulnerability",
+    "infosec",
+    "appsec",
+    "soc analyst",
+    "data scientist",
+    "data engineer",
+    "data analyst",
+    "machine learning",
+    "artificial intelligence",
+    "ai engineer",
+    "ai automation",
+    "ai/ml",
+    "llm",
+    "finops",
+    "database",
+    "sql",
+    "linux",
+    "system administrator",
+    "sysadmin",
+    "network",
+    "networking",
+    "unity",
+    "flutter",
+    "android",
+    "ios",
+    "laravel",
+    "php",
+    "java",
+    ".net",
+    "qa ",
+    "sdet",
+    "it assistant",
+    "it manager",
+    "it expert",
+    "it specialist",
+    "digital analyst",
+    "microsoft fabric",
+    "computer science",
+    "bscs",
+    "bsse",
+    "bsit",
+    "software engineering",
+    "it-jobs",
+)
+
+
+def _skillzdunya_query_variants(query: str) -> list[dict[str, str]]:
+    """Map user query into effective SkillzDunya query/category combinations."""
+    specific, _, _ = _split_query_tokens(query)
+    normalized_q = re.sub(r"[-/]+", " ", re.sub(r"\s+", " ", query.strip())).strip()
+    variants: list[dict[str, str]] = []
+    seen_pairs: set[tuple[str, str]] = set()
+
+    def _add(q_val: str = "", cat_val: str = "") -> None:
+        pair = (q_val.lower(), cat_val.lower())
+        if pair not in seen_pairs and (q_val or cat_val):
+            seen_pairs.add(pair)
+            variants.append({"q": q_val, "category": cat_val})
+
+    if len(specific) >= 2:
+        joined = " ".join(tok.replace("-", " ") for tok in specific)
+        _add(q_val=joined)
+        if joined.lower() != normalized_q.lower():
+            _add(q_val=normalized_q)
+        longest = max(specific, key=len)
+        if len(longest) >= 5 and longest not in {"data", "software", "cloud", "system"}:
+            _add(q_val=longest)
+    elif len(specific) == 1:
+        tok = specific[0].replace("-", " ")
+        if tok == "software":
+            _add(q_val=normalized_q)
+            _add(q_val="", cat_val="it-jobs")
+        elif len(tok) >= 3:
+            _add(q_val=tok)
+            if tok == "node":
+                _add(q_val="javascript")
+        else:
+            # Very short acronyms (e.g. "ai", "ml") trigger broad substring hits on SkillzDunya
+            _add(q_val=normalized_q)
+            if tok == "ai":
+                _add(q_val="machine learning")
+            _add(q_val="", cat_val="it-jobs")
+    else:
+        _add(q_val=normalized_q)
+        _add(q_val="", cat_val="it-jobs")
+
+    return variants[:2]
+
+
+def _format_skillzdunya_salary(raw_sal: Any) -> str:
+    text = str(raw_sal or "").strip()
+    if not text:
+        return "Not specified"
+    lower = text.lower()
+    if any(
+        boilerplate in lower
+        for boilerplate in (
+            "as per company",
+            "as per advertisement",
+            "as per contract",
+            "as per org",
+            "market-based",
+            "market based",
+            "market competitive",
+            "not disclosed",
+            "not specified",
+        )
+    ):
+        return "Not specified"
+    if re.search(r"\d|pkr|usd|bps", lower):
+        return text
+    return "Not specified"
+
+
+def _fetch_skillzdunya_jobs(
+    query: str,
+    *,
+    city: str = "",
+    stage: int = 0,
+) -> tuple[list[tuple[int, dict[str, str]]], bool]:
+    """
+    Free, zero-key Pakistan jobs API fallback (https://skillzdunya.com/api/v1/jobs).
+    Pages through small 5-item SkillzDunya pages and filters strictly for IT/software relevance.
+    """
+    variants = _skillzdunya_query_variants(query)
+    city_clean = city.strip()
+    city_slug = re.sub(r"[^a-z0-9]+", "-", city_clean.lower()).strip("-") if city_clean else ""
+    start_page = (stage * 3) + 1
+    end_page = start_page + 2  # 3 pages max (up to 15 items per query stage)
+
+    specific, role_tokens, synonyms = _split_query_tokens(query)
+    raw_items: list[dict[str, Any]] = []
+    seen_ids: set[Any] = set()
+    made_call = False
+
+    for variant in variants:
+        for page_num in range(start_page, end_page + 1):
+            cache_key = (
+                "provider_skillzdunya_v1",
+                variant["q"].lower(),
+                variant["category"].lower(),
+                city_slug or "_pk",
+                page_num,
+            )
+            cached_page = _read_global_cache(cache_key)
+            if cached_page is None:
+                params: dict[str, str] = {"status": "open", "page": str(page_num)}
+                if variant["q"]:
+                    params["q"] = variant["q"]
+                if variant["category"]:
+                    params["category"] = variant["category"]
+                if city_slug:
+                    params["city"] = city_slug
+
+                try:
+                    r = requests.get(
+                        SKILLZDUNYA_URL,
+                        params=params,
+                        headers={"User-Agent": "RoleBridge/1.0"},
+                        timeout=PUBLIC_FEED_TIMEOUT_SECONDS,
+                    )
+                    made_call = True
+                    if not r.ok:
+                        logger.warning("Upstream error source=skillzdunya status=%s", r.status_code)
+                        break
+                    payload = r.json()
+                    page_items = payload.get("data") or []
+                    last_page = int((payload.get("meta") or {}).get("last_page") or page_num)
+                    cached_page = {
+                        "items": page_items,
+                        "last_page": last_page,
+                    }
+                    _write_global_cache(cache_key, cached_page)
+                except (requests.RequestException, ValueError) as exc:
+                    logger.warning(
+                        "Upstream error source=skillzdunya summary=%s",
+                        type(exc).__name__,
+                    )
+                    break
+
+            for item in cached_page.get("items") or []:
+                item_id = item.get("id") or item.get("url")
+                if item_id not in seen_ids:
+                    seen_ids.add(item_id)
+                    raw_items.append(item)
+
+            last_page = int(cached_page.get("last_page") or page_num)
+            if page_num >= last_page:
+                break
+
+        # Stop before secondary category fallback if primary query already found candidates
+        if len(raw_items) >= 8 and stage == 0:
+            break
+
+    scored: list[tuple[int, dict[str, str]]] = []
+    for item in raw_items:
+        if item.get("is_expired") is True or item.get("is_international") is True:
+            continue
+
+        raw_title = str(item.get("title") or "").strip()
+        if not raw_title:
+            continue
+
+        org_obj = item.get("organization")
+        company_name = (
+            str(org_obj.get("title") or "").strip()
+            if isinstance(org_obj, dict)
+            else ""
+        ) or "Pakistan Employer"
+
+        if " — " in raw_title:
+            clean_title = raw_title.split(" — ", 1)[1].strip()
+            has_role_part = bool(clean_title)
+        else:
+            clean_title = raw_title
+            has_role_part = False
+
+        role_lower = clean_title.lower()
+        edu_text = str(item.get("education_required") or "")
+        cats_list = [
+            f"{c.get('title', '')} {c.get('slug', '')}"
+            for c in (item.get("categories") or [])
+            if isinstance(c, dict)
+        ]
+        quals_list = [
+            str(q.get("title") or "")
+            for q in (item.get("qualifications") or [])
+            if isinstance(q, dict)
+        ]
+        meta_text = f"{edu_text} {' '.join(cats_list)} {' '.join(quals_list)} {company_name}".lower()
+
+        has_noise = any(
+            noise in role_lower
+            for noise in (*_NOISE_ROLE_EXCLUDE, *_SKILLZDUNYA_NON_TECH_EXCLUDE)
+        )
+        has_tech_in_role = any(marker in role_lower for marker in _SKILLZDUNYA_TECH_MARKERS)
+        if has_noise and not (
+            has_tech_in_role
+            and any(
+                core in role_lower
+                for core in (
+                    "software",
+                    "developer",
+                    "python",
+                    "ai engineer",
+                    "ai automation",
+                    "data engineer",
+                    "data scientist",
+                    "devops",
+                    "it assistant",
+                    "system administrator",
+                    "database",
+                    "vulnerability",
+                )
+            )
+        ):
+            continue
+
+        city_titles = [
+            str(c.get("title") or "").strip()
+            for c in (item.get("cities") or [])
+            if isinstance(c, dict) and c.get("title")
+        ]
+        if city_clean:
+            city_blob = f"{' '.join(city_titles)} {raw_title} {company_name}".lower()
+            if city_titles and city_clean.lower() not in city_blob:
+                continue
+
+        if len(city_titles) > 2:
+            location_str = f"{', '.join(city_titles[:2])} (+{len(city_titles) - 2}), Pakistan"
+        elif city_titles:
+            location_str = f"{', '.join(city_titles)}, Pakistan"
+        else:
+            location_str = f"{city_clean}, Pakistan" if city_clean else "Pakistan"
+
+        score = _score_fallback_job(
+            clean_title if has_role_part else raw_title,
+            f"{company_name} {' '.join(cats_list)}",
+            meta_text,
+            specific,
+            role_tokens,
+            synonyms,
+        )
+
+        # SkillzDunya's ?q= endpoint already searches the full ad body (which the list API omits),
+        # so accept genuine tech-oriented roles returned by the ?q= search while filtering out noise.
+        if score <= 0:
+            has_tech_meta = any(marker in meta_text for marker in _SKILLZDUNYA_TECH_MARKERS)
+            is_vague_govt_school = (not has_role_part) and any(
+                non_tech_org in f"{raw_title} {company_name}".lower()
+                for non_tech_org in ("school", "hospital", "clinic", "college", "police", "army", "bank")
+            )
+            if has_tech_in_role:
+                score = 80
+            elif (not has_role_part) and not is_vague_govt_school and (
+                has_tech_meta or "it" in company_name.lower() or "tech" in company_name.lower() or "ai" in company_name.lower() or "software" in company_name.lower() or "labs" in company_name.lower() or "solutions" in company_name.lower()
+            ):
+                score = 35
+            else:
+                continue
+        elif has_role_part and not has_tech_in_role:
+            # Guard against accidental education-only matches on non-tech role titles
+            if not any(_contains_word(role_lower, tok) for tok in (*specific, *synonyms, *role_tokens)):
+                continue
+
+        if "intern" in role_lower or "internship" in role_lower:
+            job_type = "INTERN"
+        elif "contract" in role_lower or "freelance" in role_lower:
+            job_type = "CONTRACTOR"
+        elif "part-time" in role_lower or "part time" in role_lower:
+            job_type = "PARTTIME"
+        else:
+            job_type = "FULLTIME"
+
+        raw_apply = (
+            item.get("official_source_url")
+            or item.get("apply_url")
+            or item.get("url")
+        )
+        mapped = {
+            "job_title": clean_title,
+            "company_name": company_name,
+            "location": location_str,
+            "work_mode": "On-site / Hybrid",
+            "job_type": job_type,
+            "salary": _format_skillzdunya_salary(item.get("salary_range")),
+            "posted_time": _format_posted_time(item.get("published_at")),
+            "source": "SkillzDunya",
+            "apply_link": _safe_http_apply_link(str(raw_apply or "")),
+        }
+        scored.append((score, mapped))
+
+    scored.sort(key=lambda pair: pair[0], reverse=True)
+    return scored, made_call
+
+
 def _run_fallback_providers(
     session: SessionState,
     *,
@@ -1328,19 +1822,43 @@ def _run_fallback_providers(
     location_mode: LocationModeLiteral,
     stage: int = 0,
 ) -> bool:
-    """Populate session buckets via SerpApi (optional) and free public remote feeds."""
+    """
+    Populate session buckets using free public APIs:
+    - Pakistan physical/hybrid: SearchApi.io (optional), SerpApi (optional), and SkillzDunya (free, 0 key)
+    - Worldwide remote: Remotive, Jobicy, Arbeitnow (+ optional SearchApi/SerpApi)
+    """
     made_call = False
 
-    if stage == 0 and location_mode == "dual" and len(session.pakistan_jobs) == 0:
-        serp_pk, called = _fetch_serpapi_jobs(query, is_pakistan=True, city=city)
-        made_call = made_call or called
-        filtered_pk = [j for j in serp_pk if _matches_emp_types(j, emp_type)]
+    if location_mode == "dual" and (stage > 0 or len(session.pakistan_jobs) < 10):
+        pk_candidates: list[dict[str, str]] = []
+        if stage == 0 and len(session.pakistan_jobs) == 0:
+            searchapi_pk, c_sa = _fetch_searchapi_jobs(query, is_pakistan=True, city=city)
+            made_call = made_call or c_sa
+            pk_candidates.extend(searchapi_pk)
+
+            serp_pk, c_sp = _fetch_serpapi_jobs(query, is_pakistan=True, city=city)
+            made_call = made_call or c_sp
+            pk_candidates.extend(serp_pk)
+
+        sd_scored, c_sd = _fetch_skillzdunya_jobs(query, city=city, stage=stage)
+        made_call = made_call or c_sd
+        pk_candidates.extend(job for _, job in sd_scored)
+
+        filtered_pk = [j for j in pk_candidates if _matches_emp_types(j, emp_type)]
         if filtered_pk:
             with session.data_lock:
                 _append_unique_jobs(session.raw_pakistan_jobs, filtered_pk)
                 _append_unique_jobs(session.pakistan_jobs, filtered_pk)
 
     if stage == 0 and len(session.remote_jobs) < 5:
+        searchapi_rm, c_sa_rm = _fetch_searchapi_jobs(query, is_pakistan=False)
+        made_call = made_call or c_sa_rm
+        filtered_sa_rm = [j for j in searchapi_rm if _matches_emp_types(j, emp_type)]
+        if filtered_sa_rm:
+            with session.data_lock:
+                _append_unique_jobs(session.raw_remote_jobs, filtered_sa_rm)
+                _append_unique_jobs(session.remote_jobs, filtered_sa_rm)
+
         serp_rm, called = _fetch_serpapi_jobs(query, is_pakistan=False)
         made_call = made_call or called
         filtered_rm = [j for j in serp_rm if _matches_emp_types(j, emp_type)]
@@ -1350,7 +1868,7 @@ def _run_fallback_providers(
                 _append_unique_jobs(session.remote_jobs, filtered_rm)
 
     scored_batches: list[tuple[int, dict[str, str]]] = []
-    if stage == 0:
+    if stage == 0 and len(session.remote_jobs) < 10:
         remotive_jobs, c1 = _fetch_remotive_jobs(query)
         jobicy_jobs, c2 = _fetch_jobicy_jobs(query)
         arbeit_jobs, c3 = _fetch_arbeitnow_jobs(query, page=1)
@@ -1358,7 +1876,7 @@ def _run_fallback_providers(
         scored_batches.extend(remotive_jobs)
         scored_batches.extend(jobicy_jobs)
         scored_batches.extend(arbeit_jobs)
-    else:
+    elif stage > 0:
         arbeit_jobs, c_more = _fetch_arbeitnow_jobs(query, page=stage + 1)
         made_call = made_call or c_more
         scored_batches.extend(arbeit_jobs)
@@ -1449,7 +1967,11 @@ def execute_session_search(
             session.effective_remote_date = "month"
             _run(query, "all", True, "month", 1)
 
-    need_fallback = bool(session.last_upstream_error) or (len(session.remote_jobs) == 0)
+    need_fallback = (
+        bool(session.last_upstream_error)
+        or (len(session.remote_jobs) == 0)
+        or (location_mode == "dual" and len(session.pakistan_jobs) == 0)
+    )
     if need_fallback:
         fb_called = _run_fallback_providers(
             session,
