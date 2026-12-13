@@ -847,8 +847,8 @@ _STACK_SYNONYMS: dict[str, tuple[str, ...]] = {
     "ai": ("llm", "generative ai", "machine learning", "ml"),
     "cybersecurity": ("infosec", "appsec", "soc", "pentest", "security"),
     "devops": ("sre", "kubernetes", "terraform", "ci/cd"),
-    "data": ("analytics", "etl", "sql", "bi"),
-    "scientist": ("science", "machine learning", "analytics"),
+    "data": ("etl", "sql", "bi"),
+    "scientist": ("science", "machine learning"),
 }
 
 _NOISE_ROLE_EXCLUDE: tuple[str, ...] = (
@@ -867,6 +867,9 @@ _NOISE_ROLE_EXCLUDE: tuple[str, ...] = (
     "clinical scientist",
     "data centre",
     "data center",
+    "sales manager",
+    "bdr",
+    "compensation analyst",
 )
 
 
