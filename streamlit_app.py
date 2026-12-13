@@ -27,6 +27,10 @@ _SECRET_KEYS = (
     "DAILY_REFINE_LIMIT",
     "TRUST_PROXY",
     "QUOTA_DB_PATH",
+    "REMOTIVE_URL",
+    "JOBICY_URL",
+    "ARBEITNOW_URL",
+    "SERPAPI_URL",
 )
 try:
     for _key in _SECRET_KEYS:

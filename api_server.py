@@ -794,10 +794,17 @@ def _fetch_jsearch_for_session(
 
 REMOTE_EXPANSION_COUNTRIES: tuple[str, ...] = ("us", "gb", "ca", "de", "ae", "au")
 
-REMOTIVE_URL = "https://remotive.com/api/remote-jobs"
-JOBICY_URL = "https://jobicy.com/api/v2/remote-jobs"
-ARBEITNOW_URL = "https://www.arbeitnow.com/api/job-board-api"
-SERPAPI_URL = "https://serpapi.com/search.json"
+def _safe_https_env_url(name: str, default: str) -> str:
+    raw = (os.getenv(name) or "").strip()
+    if raw.startswith("https://"):
+        return raw
+    return default
+
+
+REMOTIVE_URL = _safe_https_env_url("REMOTIVE_URL", "https://remotive.com/api/remote-jobs")
+JOBICY_URL = _safe_https_env_url("JOBICY_URL", "https://jobicy.com/api/v2/remote-jobs")
+ARBEITNOW_URL = _safe_https_env_url("ARBEITNOW_URL", "https://www.arbeitnow.com/api/job-board-api")
+SERPAPI_URL = _safe_https_env_url("SERPAPI_URL", "https://serpapi.com/search.json")
 
 _GENERIC_ROLE_TOKENS: frozenset[str] = frozenset(
     {
