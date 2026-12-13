@@ -14,23 +14,65 @@ const RECENCY_OPTIONS: { value: DatePostedOption; label: string }[] = [
 ];
 
 const ROLE_SUGGESTIONS = [
+  'Software Engineer',
+  'Junior Software Engineer',
+  'Senior Software Engineer',
+  'Associate Software Engineer',
   'Python Developer',
   'Junior Python Developer',
-  'Backend Engineer (FastAPI / Django)',
+  'Backend Engineer (Python / FastAPI / Django)',
+  'Backend Developer (Node.js / Express)',
   'Full-Stack Engineer (React + Node)',
+  'MERN Stack Developer',
+  'MEAN Stack Developer',
   'Frontend Developer (React / TypeScript)',
+  'React Developer',
+  'Next.js Developer',
+  'Angular Developer',
+  'Vue.js Developer',
+  'Java / Spring Boot Developer',
+  '.NET / C# Developer',
+  'PHP / Laravel Developer',
+  'WordPress Developer',
+  'Shopify Developer',
+  'Go Developer',
+  'Rust Developer',
+  'AI Engineer',
+  'Generative AI / LLM Engineer',
+  'Machine Learning Engineer',
+  'MLOps Engineer',
   'Data Scientist',
   'Data Engineer',
   'Data Analyst',
-  'Machine Learning Engineer',
+  'BI / Analytics Engineer',
   'DevOps Engineer',
-  'Cloud Engineer (AWS / Kubernetes)',
-  'Site Reliability Engineer',
+  'Cloud Engineer (AWS / Azure / GCP)',
+  'Site Reliability Engineer (SRE)',
+  'Kubernetes / Platform Engineer',
   'Cybersecurity Analyst',
   'SOC Analyst',
-  'QA Automation Engineer',
+  'Security Engineer',
+  'Penetration Tester',
   'Mobile Developer (Flutter / React Native)',
+  'Flutter Developer',
+  'React Native Developer',
+  'Android Developer (Kotlin)',
+  'iOS Developer (Swift)',
+  'QA Automation Engineer',
+  'Manual QA Engineer',
+  'SDET',
   'UI/UX Designer',
+  'Product Designer',
+  'Product Manager',
+  'Technical Project Manager',
+  'Scrum Master',
+  'Database Administrator (PostgreSQL / MySQL)',
+  'Solutions Architect',
+  'Embedded Systems Engineer',
+  'Blockchain / Web3 Developer',
+  'Unity / Game Developer',
+  'Network Engineer',
+  'IT Systems Administrator',
 ];
 
 const CITY_SUGGESTIONS = [
@@ -41,7 +83,112 @@ const CITY_SUGGESTIONS = [
   'Faisalabad',
   'Multan',
   'Peshawar',
+  'Quetta',
+  'Sialkot',
+  'Gujranwala',
+  'Hyderabad',
+  'Abbottabad',
+  'Bahawalpur',
 ];
+
+const CITY_ALIASES: Record<string, string> = {
+  lhr: 'Lahore',
+  khi: 'Karachi',
+  isb: 'Islamabad',
+  rwp: 'Rawalpindi',
+  fsd: 'Faisalabad',
+  mux: 'Multan',
+  pew: 'Peshawar',
+  hyd: 'Hyderabad',
+};
+
+function editDistance(a: string, b: string): number {
+  if (a === b) return 0;
+  if (!a.length) return b.length;
+  if (!b.length) return a.length;
+  if (Math.abs(a.length - b.length) > 3) return Math.abs(a.length - b.length);
+
+  let prev = Array.from({ length: b.length + 1 }, (_, i) => i);
+  for (let i = 1; i <= a.length; i++) {
+    const curr = [i];
+    for (let j = 1; j <= b.length; j++) {
+      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+      curr[j] = Math.min(curr[j - 1] + 1, prev[j] + 1, prev[j - 1] + cost);
+    }
+    prev = curr;
+  }
+  return prev[b.length];
+}
+
+function rankSuggestions(
+  items: string[],
+  rawQuery: string,
+  aliases?: Record<string, string>,
+  limit = 8
+): string[] {
+  const cleaned = rawQuery.trim().toLowerCase();
+  if (!cleaned) {
+    return items.slice(0, limit);
+  }
+
+  const aliasTarget = aliases?.[cleaned]?.toLowerCase();
+  const queryTokens = cleaned.split(/\s+/).filter(Boolean);
+
+  const scored: { item: string; score: number }[] = [];
+
+  for (const item of items) {
+    const lower = item.toLowerCase();
+    if (lower === cleaned) continue;
+
+    if (aliasTarget && lower === aliasTarget) {
+      scored.push({ item, score: 100 });
+      continue;
+    }
+
+    if (lower.startsWith(cleaned)) {
+      scored.push({ item, score: 95 });
+      continue;
+    }
+
+    if (lower.includes(cleaned)) {
+      scored.push({ item, score: 85 });
+      continue;
+    }
+
+    const itemTokens = lower.split(/[\s/()+.-]+/).filter(Boolean);
+    let tokenScore = 0;
+    let matchedCount = 0;
+
+    for (const qt of queryTokens) {
+      let bestForToken = 0;
+      for (const it of itemTokens) {
+        if (it.startsWith(qt)) {
+          bestForToken = Math.max(bestForToken, 30);
+        } else if (it.includes(qt)) {
+          bestForToken = Math.max(bestForToken, 22);
+        } else if (qt.length >= 3) {
+          const dist = editDistance(qt, it);
+          const maxAllowed = qt.length >= 6 ? 2 : 1;
+          if (dist <= maxAllowed) {
+            bestForToken = Math.max(bestForToken, 20 - dist * 4);
+          }
+        }
+      }
+      if (bestForToken > 0) {
+        matchedCount += 1;
+        tokenScore += bestForToken;
+      }
+    }
+
+    if (matchedCount > 0) {
+      const allMatchedBonus = matchedCount === queryTokens.length ? 25 : 0;
+      scored.push({ item, score: tokenScore + allMatchedBonus });
+    }
+  }
+
+  scored.sort((a, b) => b.score - a.score || a.item.length - b.item.length);
+  return scored.slice(0, limit).map((entry) => entry.item);
+}
 
 interface SearchFilterBarProps {
   phase: 'launchpad' | 'workspace';
@@ -78,19 +225,8 @@ export function SearchFilterBar({
   const roleBoxRef = useRef<HTMLDivElement | null>(null);
   const cityBoxRef = useRef<HTMLDivElement | null>(null);
 
-  const trimmedRole = filters.query.trim().toLowerCase();
-  const matchingRoles = ROLE_SUGGESTIONS.filter((item) => {
-    if (!trimmedRole) return true;
-    const lower = item.toLowerCase();
-    return lower.includes(trimmedRole) && lower !== trimmedRole;
-  }).slice(0, 6);
-
-  const trimmedCity = filters.city.trim().toLowerCase();
-  const matchingCities = CITY_SUGGESTIONS.filter((item) => {
-    if (!trimmedCity) return true;
-    const lower = item.toLowerCase();
-    return lower.includes(trimmedCity) && lower !== trimmedCity;
-  }).slice(0, 6);
+  const matchingRoles = rankSuggestions(ROLE_SUGGESTIONS, filters.query, undefined, 8);
+  const matchingCities = rankSuggestions(CITY_SUGGESTIONS, filters.city, CITY_ALIASES, 8);
 
   useEffect(() => {
     function handleOutsideClick(event: MouseEvent) {
@@ -199,9 +335,9 @@ export function SearchFilterBar({
     >
       <Card as="section" aria-label="Search bar" className="p-[var(--space-3)]">
         <form onSubmit={handleFormSubmit} noValidate>
-          <div className="grid grid-cols-1 gap-[var(--space-2)] sm:grid-cols-12 sm:items-center">
+          <div className="flex flex-col gap-[var(--space-2)] lg:flex-row lg:items-center">
             {/* Role Input with Autocomplete Suggestions */}
-            <div ref={roleBoxRef} className="relative sm:col-span-12 lg:col-span-5">
+            <div ref={roleBoxRef} className="relative min-w-0 lg:flex-[2.4]">
               <label htmlFor="role-query-input" className="sr-only">
                 Role or Keywords
               </label>
@@ -285,7 +421,7 @@ export function SearchFilterBar({
             </div>
 
             {/* Pakistan City Input with Autocomplete Suggestions */}
-            <div ref={cityBoxRef} className="relative sm:col-span-5 lg:col-span-3">
+            <div ref={cityBoxRef} className="relative min-w-0 lg:flex-[1.2]">
               <label htmlFor="city-input" className="sr-only">
                 Pakistan City (Optional)
               </label>
@@ -366,48 +502,50 @@ export function SearchFilterBar({
               )}
             </div>
 
-            <div className="relative sm:col-span-4 lg:col-span-2">
-              <label htmlFor="date-posted-select" className="sr-only">
-                Recency window
-              </label>
-              <Calendar
-                className="pointer-events-none absolute top-1/2 left-[var(--space-3)] h-4 w-4 -translate-y-1/2 text-[var(--color-text-muted)]"
-                aria-hidden="true"
-              />
-              <select
-                id="date-posted-select"
-                name="datePosted"
-                value={filters.datePosted}
-                onChange={(e) => onDatePostedChange(e.target.value as DatePostedOption)}
-                className="w-full cursor-pointer rounded-[var(--radius-sm)] border border-[var(--color-border-subtle)] bg-[var(--color-surface-card)] py-[var(--space-2)] pr-[var(--space-2)] pl-9 text-[length:var(--type-body)] text-[var(--color-text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-accent)]"
-              >
-                {RECENCY_OPTIONS.map((option) => (
-                  <option key={option.value} value={option.value}>
-                    {option.label}
-                  </option>
-                ))}
-              </select>
-            </div>
+            <div className="grid grid-cols-1 gap-[var(--space-2)] sm:grid-cols-2 lg:flex lg:shrink-0 lg:items-center">
+              <div className="relative lg:w-[158px]">
+                <label htmlFor="date-posted-select" className="sr-only">
+                  Recency window
+                </label>
+                <Calendar
+                  className="pointer-events-none absolute top-1/2 left-[var(--space-3)] h-4 w-4 -translate-y-1/2 text-[var(--color-text-muted)]"
+                  aria-hidden="true"
+                />
+                <select
+                  id="date-posted-select"
+                  name="datePosted"
+                  value={filters.datePosted}
+                  onChange={(e) => onDatePostedChange(e.target.value as DatePostedOption)}
+                  className="w-full cursor-pointer rounded-[var(--radius-sm)] border border-[var(--color-border-subtle)] bg-[var(--color-surface-card)] py-[var(--space-2)] pr-[var(--space-2)] pl-9 text-[length:var(--type-body)] text-[var(--color-text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-accent)]"
+                >
+                  {RECENCY_OPTIONS.map((option) => (
+                    <option key={option.value} value={option.value}>
+                      {option.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
 
-            <div className="sm:col-span-3 lg:col-span-2">
-              <Button
-                type="submit"
-                disabled={isLoading || isQuotaExhausted}
-                aria-disabled={isLoading || isQuotaExhausted}
-                fullWidth
-                title={
-                  isQuotaExhausted
-                    ? quotaClarification
-                    : undefined
-                }
-                aria-label={
-                  isQuotaExhausted
-                    ? `Search disabled: ${quotaClarification}`
-                    : undefined
-                }
-              >
-                {isLoading ? 'Searching...' : 'Search'}
-              </Button>
+              <div className="lg:w-[116px]">
+                <Button
+                  type="submit"
+                  disabled={isLoading || isQuotaExhausted}
+                  aria-disabled={isLoading || isQuotaExhausted}
+                  fullWidth
+                  title={
+                    isQuotaExhausted
+                      ? quotaClarification
+                      : undefined
+                  }
+                  aria-label={
+                    isQuotaExhausted
+                      ? `Search disabled: ${quotaClarification}`
+                      : undefined
+                  }
+                >
+                  {isLoading ? 'Searching...' : 'Search'}
+                </Button>
+              </div>
             </div>
           </div>
         </form>

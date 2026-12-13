@@ -28,7 +28,7 @@ import search_agent_project as base_agent
 
 logger = logging.getLogger("rolebridge.api")
 
-MAX_JOBS_PER_BUCKET = 60
+MAX_JOBS_PER_BUCKET = 90
 MAX_IN_MEMORY_SESSIONS = 500
 SESSION_TTL_SECONDS = 3600
 LLM_RETRY_BACKOFF_SECONDS = 1.5
@@ -458,7 +458,7 @@ def _fetch_jsearch_for_session(
     remote_only: bool = False,
     employment_type: JobTypeLiteral | None = None,
     date_posted: DatePostedLiteral = "week",
-    num_results: int = base_agent.DEFAULT_NUM_RESULTS,
+    num_results: int = base_agent.MAX_NUM_RESULTS,
 ) -> tuple[list[dict[str, str]], bool]:
     """
     Execute one JSearch query using session-isolated cache, budget, and deduplication.
@@ -581,6 +581,78 @@ def _fetch_jsearch_for_session(
         _append_unique_jobs(session.remote_jobs, cleaned_jobs)
 
     return cleaned_jobs, True
+
+
+REMOTE_EXPANSION_COUNTRIES: tuple[str, ...] = ("us", "gb", "ca", "de", "ae", "au")
+
+
+def execute_session_search(
+    session: SessionState,
+    *,
+    query: str,
+    city: str | None = None,
+    date_posted: DatePostedLiteral = "week",
+    job_types: list[JobTypeLiteral] | None = None,
+    location_mode: LocationModeLiteral = "dual",
+) -> bool:
+    """
+    Run deterministic JSearch fan-out for a session with date fallback and multi-hub remote expansion.
+    Returns True if any external JSearch call was executed.
+    """
+    session.turn_call_count = 0
+    session.last_upstream_error = None
+    session.raw_pakistan_jobs = []
+    session.raw_remote_jobs = []
+    session.pakistan_jobs = []
+    session.remote_jobs = []
+    session.last_date_posted = date_posted
+
+    city_part = city.strip() if city else ""
+    pk_query = f"{query} {city_part}".strip() if city_part else query
+    types_list = job_types or []
+    emp_type: JobTypeLiteral | None = types_list[0] if len(types_list) == 1 else None
+    made_external_call = False
+
+    def _run(q: str, c: str | None, remote: bool, dp: DatePostedLiteral) -> bool:
+        nonlocal made_external_call
+        if session.last_upstream_error or session.turn_call_count >= base_agent.MAX_CALLS_PER_TURN:
+            return False
+        _, called = _fetch_jsearch_for_session(
+            session,
+            query=q,
+            country=c,
+            remote_only=remote,
+            employment_type=emp_type,
+            date_posted=dp,
+            num_results=base_agent.MAX_NUM_RESULTS,
+        )
+        made_external_call = made_external_call or called
+        return True
+
+    if location_mode == "dual":
+        _run(pk_query, "pk", False, date_posted)
+        if date_posted == "today" and len(session.pakistan_jobs) < 5:
+            _run(pk_query, "pk", False, "week")
+        if date_posted in {"today", "week"} and len(session.pakistan_jobs) < 10:
+            _run(pk_query, "pk", False, "month")
+
+    remote_date: DatePostedLiteral = date_posted
+    _run(query, "all", True, remote_date)
+    if date_posted == "today" and len(session.remote_jobs) < 5:
+        remote_date = "week"
+        _run(query, "all", True, remote_date)
+    if date_posted in {"today", "week"} and len(session.remote_jobs) < 8:
+        remote_date = "month"
+        _run(query, "all", True, remote_date)
+
+    remote_target = 45 if location_mode == "dual" else 70
+    for region in REMOTE_EXPANSION_COUNTRIES:
+        if len(session.remote_jobs) >= remote_target:
+            break
+        if not _run(query, region, True, remote_date):
+            break
+
+    return made_external_call
 
 
 def _filter_job_list(
@@ -1070,124 +1142,15 @@ def search_endpoint(payload: SearchRequest, request: Request) -> JSONResponse:
     session = _get_or_create_session(payload.session_id)
 
     with session.lock:
-        session.turn_call_count = 0
-        session.last_upstream_error = None
-        session.raw_pakistan_jobs = []
-        session.raw_remote_jobs = []
-        session.pakistan_jobs = []
-        session.remote_jobs = []
-        session.last_date_posted = payload.date_posted
-
         city_part = payload.city.strip() if payload.city else ""
-        pk_query = f"{payload.query} {city_part}".strip() if city_part else payload.query
-        emp_type: JobTypeLiteral | None = (
-            payload.job_types[0] if len(payload.job_types) == 1 else None
+        made_external_call = execute_session_search(
+            session,
+            query=payload.query,
+            city=city_part or None,
+            date_posted=payload.date_posted,
+            job_types=payload.job_types,
+            location_mode=payload.location_mode,
         )
-
-        made_external_call = False
-
-        if payload.location_mode == "dual":
-            _, called = _fetch_jsearch_for_session(
-                session,
-                query=pk_query,
-                country="pk",
-                remote_only=False,
-                employment_type=emp_type,
-                date_posted=payload.date_posted,
-            )
-            made_external_call = made_external_call or called
-
-            if payload.date_posted == "today" and len(session.pakistan_jobs) == 0:
-                _, called = _fetch_jsearch_for_session(
-                    session,
-                    query=pk_query,
-                    country="pk",
-                    remote_only=False,
-                    employment_type=emp_type,
-                    date_posted="week",
-                )
-                made_external_call = made_external_call or called
-
-            if payload.date_posted in {"today", "week"} and len(session.pakistan_jobs) < 5:
-                _, called = _fetch_jsearch_for_session(
-                    session,
-                    query=pk_query,
-                    country="pk",
-                    remote_only=False,
-                    employment_type=emp_type,
-                    date_posted="month",
-                )
-                made_external_call = made_external_call or called
-
-            _, called = _fetch_jsearch_for_session(
-                session,
-                query=payload.query,
-                country="all",
-                remote_only=True,
-                employment_type=emp_type,
-                date_posted=payload.date_posted,
-            )
-            made_external_call = made_external_call or called
-
-            if (
-                len(session.remote_jobs) < 10
-                and session.turn_call_count < base_agent.MAX_CALLS_PER_TURN
-            ):
-                _, called = _fetch_jsearch_for_session(
-                    session,
-                    query=payload.query,
-                    country="gb",
-                    remote_only=True,
-                    employment_type=emp_type,
-                    date_posted=payload.date_posted,
-                )
-                made_external_call = made_external_call or called
-        else:
-            _, called = _fetch_jsearch_for_session(
-                session,
-                query=payload.query,
-                country="all",
-                remote_only=True,
-                employment_type=emp_type,
-                date_posted=payload.date_posted,
-            )
-            made_external_call = made_external_call or called
-
-            if payload.date_posted == "today" and len(session.remote_jobs) == 0:
-                _, called = _fetch_jsearch_for_session(
-                    session,
-                    query=payload.query,
-                    country="all",
-                    remote_only=True,
-                    employment_type=emp_type,
-                    date_posted="week",
-                )
-                made_external_call = made_external_call or called
-
-            if payload.date_posted in {"today", "week"} and len(session.remote_jobs) == 0:
-                _, called = _fetch_jsearch_for_session(
-                    session,
-                    query=payload.query,
-                    country="all",
-                    remote_only=True,
-                    employment_type=emp_type,
-                    date_posted="month",
-                )
-                made_external_call = made_external_call or called
-
-            if (
-                len(session.remote_jobs) < 10
-                and session.turn_call_count < base_agent.MAX_CALLS_PER_TURN
-            ):
-                _, called = _fetch_jsearch_for_session(
-                    session,
-                    query=payload.query,
-                    country="gb",
-                    remote_only=True,
-                    employment_type=emp_type,
-                    date_posted=payload.date_posted,
-                )
-                made_external_call = made_external_call or called
 
         if session.last_upstream_error and not (
             session.pakistan_jobs or session.remote_jobs

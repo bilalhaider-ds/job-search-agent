@@ -46,7 +46,6 @@ if _missing_keys:
     st.stop()
 
 import api_server  # noqa: E402
-import search_agent_project as base_agent  # noqa: E402
 
 COMPONENT_DIR = Path(__file__).resolve().parent / "streamlit_component"
 if not (COMPONENT_DIR / "index.html").is_file():
@@ -311,104 +310,14 @@ def _process_component_action(action_msg: dict[str, Any]) -> dict[str, Any]:
                 "quota": quota_before,
             }
 
-        emp_type = job_types[0] if len(job_types) == 1 else None
-        session.turn_call_count = 0
-        session.last_upstream_error = None
-        session.raw_pakistan_jobs = []
-        session.raw_remote_jobs = []
-        session.pakistan_jobs = []
-        session.remote_jobs = []
-        session.last_date_posted = date_posted
-
-        pk_query = f"{query} {city}".strip() if city else query
-        made_external_call = False
-
-        if location_mode == "dual":
-            _, called = api_server._fetch_jsearch_for_session(
-                session,
-                query=pk_query,
-                country="pk",
-                remote_only=False,
-                employment_type=emp_type,
-                date_posted=date_posted,
-            )
-            made_external_call = made_external_call or called
-
-            if date_posted == "today" and len(session.pakistan_jobs) == 0:
-                _, called = api_server._fetch_jsearch_for_session(
-                    session,
-                    query=pk_query,
-                    country="pk",
-                    remote_only=False,
-                    employment_type=emp_type,
-                    date_posted="week",
-                )
-                made_external_call = made_external_call or called
-
-            if date_posted in {"today", "week"} and len(session.pakistan_jobs) < 5:
-                _, called = api_server._fetch_jsearch_for_session(
-                    session,
-                    query=pk_query,
-                    country="pk",
-                    remote_only=False,
-                    employment_type=emp_type,
-                    date_posted="month",
-                )
-                made_external_call = made_external_call or called
-
-        _, called = api_server._fetch_jsearch_for_session(
+        made_external_call = api_server.execute_session_search(
             session,
             query=query,
-            country="all",
-            remote_only=True,
-            employment_type=emp_type,
-            date_posted=date_posted,
+            city=city or None,
+            date_posted=date_posted,  # type: ignore[arg-type]
+            job_types=job_types,  # type: ignore[arg-type]
+            location_mode=location_mode,  # type: ignore[arg-type]
         )
-        made_external_call = made_external_call or called
-
-        if (
-            location_mode == "remote_only"
-            and date_posted == "today"
-            and len(session.remote_jobs) == 0
-        ):
-            _, called = api_server._fetch_jsearch_for_session(
-                session,
-                query=query,
-                country="all",
-                remote_only=True,
-                employment_type=emp_type,
-                date_posted="week",
-            )
-            made_external_call = made_external_call or called
-
-        if (
-            location_mode == "remote_only"
-            and date_posted in {"today", "week"}
-            and len(session.remote_jobs) == 0
-        ):
-            _, called = api_server._fetch_jsearch_for_session(
-                session,
-                query=query,
-                country="all",
-                remote_only=True,
-                employment_type=emp_type,
-                date_posted="month",
-            )
-            made_external_call = made_external_call or called
-
-        if (
-            len(session.remote_jobs) < 10
-            and session.turn_call_count < base_agent.MAX_CALLS_PER_TURN
-        ):
-            _, called = api_server._fetch_jsearch_for_session(
-                session,
-                query=query,
-                country="gb",
-                remote_only=True,
-                employment_type=emp_type,
-                date_posted=date_posted,
-            )
-            made_external_call = made_external_call or called
 
         if session.last_upstream_error and not (
             session.pakistan_jobs or session.remote_jobs

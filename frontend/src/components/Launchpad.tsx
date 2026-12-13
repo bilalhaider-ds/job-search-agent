@@ -22,7 +22,7 @@ export function Launchpad({
   return (
     <section
       aria-label="Search launchpad"
-      className="mx-auto flex w-full max-w-4xl flex-col items-center py-[var(--space-8)] text-center sm:py-16"
+      className="mx-auto flex w-full max-w-5xl flex-col items-center py-[var(--space-8)] text-center sm:py-16"
     >
       <p className="mb-[var(--space-2)] text-[length:var(--type-meta)] font-medium tracking-wide text-[var(--color-text-muted)] uppercase">
         Local tech. Global remote.
