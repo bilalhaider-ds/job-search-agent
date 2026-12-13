@@ -30,6 +30,8 @@ import search_agent_project as base_agent
 logger = logging.getLogger("rolebridge.api")
 
 MAX_JOBS_PER_BUCKET = 90
+GLOBAL_SEARCH_CACHE_TTL_SECONDS = 1800
+JSEARCH_RESULTS_PER_CALL = 20
 MAX_IN_MEMORY_SESSIONS = 500
 SESSION_TTL_SECONDS = 3600
 LLM_RETRY_BACKOFF_SECONDS = 1.5
@@ -162,7 +164,69 @@ def _init_quota_db(db_path: Path = QUOTA_DB_PATH) -> None:
             )
             """
         )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS search_cache (
+                cache_key TEXT PRIMARY KEY,
+                jobs_json TEXT NOT NULL,
+                expires_at REAL NOT NULL
+            )
+            """
+        )
         conn.commit()
+
+
+def _serialize_cache_key(cache_key: tuple[Any, ...]) -> str:
+    raw = json.dumps(cache_key, separators=(",", ":"), default=str)
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+
+def _read_global_cache(cache_key: tuple[Any, ...]) -> list[dict[str, str]] | None:
+    hashed = _serialize_cache_key(cache_key)
+    now_ts = time.time()
+    with _quota_db_lock:
+        _init_quota_db(QUOTA_DB_PATH)
+        with _connect_quota_db(QUOTA_DB_PATH) as conn:
+            row = conn.execute(
+                "SELECT jobs_json, expires_at FROM search_cache WHERE cache_key = ?",
+                (hashed,),
+            ).fetchone()
+            if row is None:
+                return None
+            if float(row[1]) <= now_ts:
+                conn.execute("DELETE FROM search_cache WHERE cache_key = ?", (hashed,))
+                conn.commit()
+                return None
+    try:
+        parsed = json.loads(row[0])
+        return parsed if isinstance(parsed, list) else None
+    except json.JSONDecodeError:
+        return None
+
+
+def _write_global_cache(
+    cache_key: tuple[Any, ...],
+    jobs: list[dict[str, str]],
+) -> None:
+    if not jobs:
+        return
+    hashed = _serialize_cache_key(cache_key)
+    expires_at = time.time() + GLOBAL_SEARCH_CACHE_TTL_SECONDS
+    payload = json.dumps(jobs, ensure_ascii=False)
+    with _quota_db_lock:
+        _init_quota_db(QUOTA_DB_PATH)
+        with _connect_quota_db(QUOTA_DB_PATH) as conn:
+            conn.execute(
+                """
+                INSERT INTO search_cache (cache_key, jobs_json, expires_at)
+                VALUES (?, ?, ?)
+                ON CONFLICT(cache_key)
+                DO UPDATE SET jobs_json = excluded.jobs_json, expires_at = excluded.expires_at
+                """,
+                (hashed, payload, expires_at),
+            )
+            conn.execute("DELETE FROM search_cache WHERE expires_at <= ?", (time.time(),))
+            conn.commit()
 
 
 _init_quota_db()
@@ -511,6 +575,22 @@ def _fetch_jsearch_for_session(
                 _append_unique_jobs(session.raw_remote_jobs, cached_jobs)
                 _append_unique_jobs(session.remote_jobs, cached_jobs)
             return cached_jobs, False
+
+    shared_cached = _read_global_cache(cache_key)
+    if shared_cached is not None:
+        with session.data_lock:
+            session.query_cache[cache_key] = shared_cached
+            if is_pakistan_bucket:
+                _append_unique_jobs(session.raw_pakistan_jobs, shared_cached)
+                _append_unique_jobs(session.pakistan_jobs, shared_cached)
+            else:
+                _append_unique_jobs(session.raw_remote_jobs, shared_cached)
+                _append_unique_jobs(session.remote_jobs, shared_cached)
+        return shared_cached, False
+
+    with session.data_lock:
+        if session.turn_call_count >= base_agent.MAX_CALLS_PER_TURN:
+            return [], False
         session.turn_call_count += 1
 
     headers = {"X-Api-Key": base_agent.JSEARCH_API_KEY}
@@ -567,7 +647,7 @@ def _fetch_jsearch_for_session(
                 session.last_upstream_error = (
                     429,
                     "JSEARCH_RATE_LIMITED",
-                    "Job search provider rate limit reached. Please retry in a moment.",
+                    "Job search provider rate limit or quota reached. Please wait 1–2 minutes and retry.",
                 )
             elif status_code >= 500:
                 session.last_upstream_error = (
@@ -585,8 +665,13 @@ def _fetch_jsearch_for_session(
 
     payload = response.json()
     raw_jobs = payload.get("data", [])[:clamped_results]
+    cleaned_jobs = _clean_jsearch_payload(raw_jobs, set())
+    _write_global_cache(cache_key, cleaned_jobs)
     with session.data_lock:
-        cleaned_jobs = _clean_jsearch_payload(raw_jobs, session.seen_links)
+        for j in cleaned_jobs:
+            lnk = j.get("apply_link", "")
+            if lnk and lnk != "Not specified":
+                session.seen_links.add(lnk)
         session.query_cache[cache_key] = cleaned_jobs
 
         if is_pakistan_bucket:
@@ -642,7 +727,7 @@ def execute_session_search(
             remote_only=remote,
             employment_type=emp_type,
             date_posted=dp,
-            num_results=base_agent.MAX_NUM_RESULTS,
+            num_results=JSEARCH_RESULTS_PER_CALL,
         )
         if called:
             made_external_call = True
