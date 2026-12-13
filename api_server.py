@@ -60,6 +60,9 @@ DAILY_SEARCH_LIMIT = _parse_positive_int_env("DAILY_SEARCH_LIMIT", 5)
 DAILY_REFINE_LIMIT = _parse_positive_int_env("DAILY_REFINE_LIMIT", 15)
 TRUST_PROXY = (os.getenv("TRUST_PROXY", "false").strip().lower() == "true")
 OWNER_PASSKEY = (os.getenv("OWNER_PASSKEY") or "").strip()
+SERPAPI_KEY = (os.getenv("SERPAPI_KEY") or "").strip()
+JSEARCH_COOLDOWN_SECONDS = _parse_positive_int_env("JSEARCH_COOLDOWN_SECONDS", 300)
+PUBLIC_FEED_TIMEOUT_SECONDS = 12
 COOKIE_SECURE = (os.getenv("COOKIE_SECURE", "false").strip().lower() == "true")
 OWNER_SESSION_DAYS = _parse_positive_int_env("OWNER_SESSION_DAYS", 30)
 OWNER_COOKIE_NAME = "rb_owner_session"
@@ -127,6 +130,7 @@ class SessionState:
     effective_pk_date: DatePostedLiteral = "week"
     effective_remote_date: DatePostedLiteral = "week"
     expansion_stage: int = 0
+    provider_mode: Literal["jsearch", "fallback"] = "jsearch"
     last_upstream_error: tuple[int, str, str] | None = None
     last_accessed: float = field(default_factory=time.monotonic)
     lock: threading.Lock = field(default_factory=threading.Lock)
@@ -141,6 +145,7 @@ _burst_lock = threading.Lock()
 _burst_buckets: OrderedDict[tuple[str, str], deque[float]] = OrderedDict()
 _jsearch_circuit_lock = threading.Lock()
 _server_jsearch_calls: deque[float] = deque()
+_jsearch_cooldown_until = 0.0
 _SERVER_JSEARCH_10MIN_LIMIT = _parse_positive_int_env("SERVER_JSEARCH_10MIN_LIMIT", 60)
 
 
@@ -618,6 +623,7 @@ def _fetch_jsearch_for_session(
     Execute one JSearch query using session-isolated cache, global cache, budget, and deduplication.
     Returns (cleaned_jobs, made_successful_external_call).
     """
+    global _jsearch_cooldown_until
     if session.turn_call_count >= base_agent.MAX_CALLS_PER_TURN:
         return [], False
 
@@ -674,6 +680,14 @@ def _fetch_jsearch_for_session(
     with session.data_lock:
         if session.turn_call_count >= base_agent.MAX_CALLS_PER_TURN:
             return [], False
+        with _jsearch_circuit_lock:
+            if time.monotonic() < _jsearch_cooldown_until:
+                session.last_upstream_error = (
+                    429,
+                    "JSEARCH_RATE_LIMITED",
+                    "Primary search provider is in cooldown. Falling back to alternate feeds.",
+                )
+                return [], False
         session.turn_call_count += 1
 
     if not _check_and_record_jsearch_circuit():
@@ -736,6 +750,8 @@ def _fetch_jsearch_for_session(
         )
         with session.data_lock:
             if status_code == 429:
+                with _jsearch_circuit_lock:
+                    _jsearch_cooldown_until = time.monotonic() + JSEARCH_COOLDOWN_SECONDS
                 session.last_upstream_error = (
                     429,
                     "JSEARCH_RATE_LIMITED",
@@ -778,6 +794,439 @@ def _fetch_jsearch_for_session(
 
 REMOTE_EXPANSION_COUNTRIES: tuple[str, ...] = ("us", "gb", "ca", "de", "ae", "au")
 
+REMOTIVE_URL = "https://remotive.com/api/remote-jobs"
+JOBICY_URL = "https://jobicy.com/api/v2/remote-jobs"
+ARBEITNOW_URL = "https://www.arbeitnow.com/api/job-board-api"
+SERPAPI_URL = "https://serpapi.com/search.json"
+
+_QUERY_SYNONYMS: dict[str, tuple[str, ...]] = {
+    "developer": ("engineer", "dev"),
+    "engineer": ("developer", "eng"),
+    "fullstack": ("full-stack", "full", "stack"),
+    "full-stack": ("fullstack", "full", "stack"),
+    "frontend": ("front-end", "react", "vue", "angular"),
+    "backend": ("back-end", "api", "python", "node", "java"),
+    "python": ("django", "fastapi", "flask"),
+    "ml": ("machine", "learning", "ai", "data"),
+    "ai": ("llm", "generative", "machine", "learning", "ml"),
+    "cybersecurity": ("security", "soc", "infosec", "appsec"),
+    "devops": ("sre", "cloud", "kubernetes", "platform"),
+}
+
+
+def _safe_http_apply_link(raw_url: str | None) -> str:
+    cleaned = (raw_url or "").strip()
+    return cleaned if cleaned.startswith(("http://", "https://")) else "Not specified"
+
+
+def _normalize_job_type(raw: Any) -> str:
+    if isinstance(raw, list):
+        text = ", ".join(str(x) for x in raw if x)
+    else:
+        text = str(raw or "")
+    lower = text.strip().lower()
+    if not lower or lower == "not specified":
+        return "Not specified"
+    if "intern" in lower:
+        return "INTERN"
+    if "contract" in lower or "freelance" in lower:
+        return "CONTRACTOR"
+    if "part" in lower:
+        return "PARTTIME"
+    if "full" in lower:
+        return "FULLTIME"
+    return text.strip()
+
+
+def _format_posted_time(raw: Any) -> str:
+    if raw is None or raw == "":
+        return "Not specified"
+    dt: datetime | None = None
+    if isinstance(raw, (int, float)):
+        try:
+            dt = datetime.fromtimestamp(float(raw), tz=timezone.utc)
+        except (ValueError, OSError, OverflowError):
+            return "Not specified"
+    else:
+        s = str(raw).strip()
+        if not s:
+            return "Not specified"
+        try:
+            parsed = datetime.fromisoformat(s.replace("Z", "+00:00"))
+            dt = parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
+        except ValueError:
+            return s
+
+    days = max(0, (datetime.now(timezone.utc) - dt.astimezone(timezone.utc)).days)
+    if days == 0:
+        return "Today"
+    if days == 1:
+        return "1 day ago"
+    if days < 14:
+        return f"{days} days ago"
+    weeks = days // 7
+    if weeks == 1:
+        return "1 week ago"
+    if weeks < 8:
+        return f"{weeks} weeks ago"
+    return dt.strftime("%Y-%m-%d")
+
+
+def _expand_query_tokens(query: str) -> tuple[list[str], list[str]]:
+    base = [t for t in re.split(r"[\s/(),+-]+", query.lower()) if len(t) >= 2]
+    expanded: list[str] = []
+    for tok in base:
+        if tok not in expanded:
+            expanded.append(tok)
+        for syn in _QUERY_SYNONYMS.get(tok, ()):
+            if syn not in expanded:
+                expanded.append(syn)
+    return base, expanded
+
+
+def _score_fallback_job(
+    title: str,
+    tags_text: str,
+    base_tokens: list[str],
+    expanded_tokens: list[str],
+) -> int:
+    title_l = title.lower()
+    hay = f"{title_l} {tags_text.lower()}"
+    score = 0
+    for tok in base_tokens:
+        if tok in title_l:
+            score += 10
+        elif tok in hay:
+            score += 4
+    if score == 0:
+        for tok in expanded_tokens:
+            if tok in title_l:
+                score += 5
+            elif tok in hay:
+                score += 2
+    return score
+
+
+def _matches_emp_types(job: dict[str, str], emp_type: JobTypeLiteral | None) -> bool:
+    if not emp_type:
+        return True
+    jt = job.get("job_type", "").upper()
+    return jt == "NOT SPECIFIED" or emp_type in jt
+
+
+def _fetch_remotive_jobs(query: str) -> tuple[list[dict[str, str]], bool]:
+    cache_key = ("provider_remotive", query.lower().strip())
+    cached = _read_global_cache(cache_key)
+    if cached is not None:
+        return cached, False
+
+    raw_jobs: list[dict] = []
+    made_call = False
+    try:
+        r = requests.get(
+            REMOTIVE_URL,
+            params={"search": query, "limit": "30"},
+            headers={"User-Agent": "RoleBridge/1.0"},
+            timeout=PUBLIC_FEED_TIMEOUT_SECONDS,
+        )
+        made_call = True
+        if r.ok:
+            raw_jobs = r.json().get("jobs") or []
+        if len(raw_jobs) < 5:
+            r2 = requests.get(
+                REMOTIVE_URL,
+                params={"category": "software-dev", "limit": "50"},
+                headers={"User-Agent": "RoleBridge/1.0"},
+                timeout=PUBLIC_FEED_TIMEOUT_SECONDS,
+            )
+            made_call = True
+            if r2.ok:
+                existing_ids = {item.get("id") for item in raw_jobs}
+                for item in r2.json().get("jobs") or []:
+                    if item.get("id") not in existing_ids:
+                        raw_jobs.append(item)
+    except requests.RequestException as exc:
+        logger.warning("Upstream error source=remotive summary=%s", type(exc).__name__)
+        return [], made_call
+
+    base_tokens, exp_tokens = _expand_query_tokens(query)
+    scored: list[tuple[int, dict[str, str]]] = []
+    for item in raw_jobs:
+        title = str(item.get("title") or "").strip() or "Not specified"
+        tags = " ".join(str(t) for t in (item.get("tags") or []))
+        cat = str(item.get("category") or "")
+        score = _score_fallback_job(title, f"{tags} {cat}", base_tokens, exp_tokens)
+        salary_str = str(item.get("salary") or "").strip() or "Not specified"
+        mapped = {
+            "job_title": title,
+            "company_name": str(item.get("company_name") or "").strip() or "Not specified",
+            "location": str(item.get("candidate_required_location") or "").strip() or "Worldwide Remote",
+            "work_mode": "Remote",
+            "job_type": _normalize_job_type(item.get("job_type")),
+            "salary": salary_str,
+            "posted_time": _format_posted_time(item.get("publication_date")),
+            "source": "Remotive",
+            "apply_link": _safe_http_apply_link(item.get("url")),
+        }
+        scored.append((score, mapped))
+
+    matched = [m for sc, m in sorted(scored, key=lambda x: x[0], reverse=True) if sc > 0]
+    if not matched:
+        matched = [m for _, m in scored[:8]]
+    _write_global_cache(cache_key, matched)
+    return matched, made_call
+
+
+def _fetch_jobicy_jobs(query: str) -> tuple[list[dict[str, str]], bool]:
+    cache_key = ("provider_jobicy_feed_v2",)
+    cached_all = _read_global_cache(cache_key)
+    made_call = False
+
+    if cached_all is None:
+        raw_jobs: list[dict] = []
+        try:
+            r = requests.get(
+                JOBICY_URL,
+                params={"count": "50"},
+                headers={"User-Agent": "RoleBridge/1.0"},
+                timeout=PUBLIC_FEED_TIMEOUT_SECONDS,
+            )
+            made_call = True
+            if r.ok:
+                raw_jobs = r.json().get("jobs") or []
+        except requests.RequestException as exc:
+            logger.warning("Upstream error source=jobicy summary=%s", type(exc).__name__)
+            return [], made_call
+
+        cached_all = []
+        for item in raw_jobs:
+            min_s = item.get("annualSalaryMin")
+            max_s = item.get("annualSalaryMax")
+            curr = str(item.get("salaryCurrency") or "").strip()
+            if min_s and max_s:
+                sal = f"{curr} {min_s} - {max_s} / yr".strip()
+            elif min_s:
+                sal = f"From {curr} {min_s} / yr".strip()
+            elif max_s:
+                sal = f"Up to {curr} {max_s} / yr".strip()
+            else:
+                sal = "Not specified"
+
+            cached_all.append(
+                {
+                    "job_title": str(item.get("jobTitle") or "").strip() or "Not specified",
+                    "company_name": str(item.get("companyName") or "").strip() or "Not specified",
+                    "location": str(item.get("jobGeo") or "").strip() or "Remote",
+                    "work_mode": "Remote",
+                    "job_type": _normalize_job_type(item.get("jobType")),
+                    "salary": sal,
+                    "posted_time": _format_posted_time(item.get("pubDate")),
+                    "source": "Jobicy",
+                    "apply_link": _safe_http_apply_link(item.get("url")),
+                    "_tags": " ".join(str(x) for x in (item.get("jobIndustry") or [])),
+                }
+            )
+        _write_global_cache(cache_key, cached_all)
+
+    base_tokens, exp_tokens = _expand_query_tokens(query)
+    scored: list[tuple[int, dict[str, str]]] = []
+    for item in cached_all:
+        clean_item = {k: v for k, v in item.items() if not k.startswith("_")}
+        score = _score_fallback_job(
+            clean_item["job_title"],
+            item.get("_tags", ""),
+            base_tokens,
+            exp_tokens,
+        )
+        if score > 0:
+            scored.append((score, clean_item))
+    scored.sort(key=lambda x: x[0], reverse=True)
+    return [m for _, m in scored], made_call
+
+
+def _fetch_arbeitnow_jobs(query: str, page: int = 1) -> tuple[list[dict[str, str]], bool]:
+    cache_key = ("provider_arbeitnow_p", page)
+    cached_all = _read_global_cache(cache_key)
+    made_call = False
+
+    if cached_all is None:
+        raw_jobs: list[dict] = []
+        try:
+            r = requests.get(
+                ARBEITNOW_URL,
+                params={"page": str(page)},
+                headers={"User-Agent": "RoleBridge/1.0"},
+                timeout=PUBLIC_FEED_TIMEOUT_SECONDS,
+            )
+            made_call = True
+            if r.ok:
+                raw_jobs = r.json().get("data") or []
+        except requests.RequestException as exc:
+            logger.warning("Upstream error source=arbeitnow summary=%s", type(exc).__name__)
+            return [], made_call
+
+        cached_all = []
+        for item in raw_jobs:
+            if item.get("remote") is not True:
+                continue
+            cached_all.append(
+                {
+                    "job_title": str(item.get("title") or "").strip() or "Not specified",
+                    "company_name": str(item.get("company_name") or "").strip() or "Not specified",
+                    "location": str(item.get("location") or "").strip() or "Remote (Europe / Global)",
+                    "work_mode": "Remote",
+                    "job_type": _normalize_job_type(item.get("job_types")),
+                    "salary": "Not specified",
+                    "posted_time": _format_posted_time(item.get("created_at")),
+                    "source": "Arbeitnow",
+                    "apply_link": _safe_http_apply_link(item.get("url")),
+                    "_tags": " ".join(str(x) for x in (item.get("tags") or [])),
+                }
+            )
+        _write_global_cache(cache_key, cached_all)
+
+    base_tokens, exp_tokens = _expand_query_tokens(query)
+    scored: list[tuple[int, dict[str, str]]] = []
+    for item in cached_all:
+        clean_item = {k: v for k, v in item.items() if not k.startswith("_")}
+        score = _score_fallback_job(
+            clean_item["job_title"],
+            item.get("_tags", ""),
+            base_tokens,
+            exp_tokens,
+        )
+        if score > 0:
+            scored.append((score, clean_item))
+    scored.sort(key=lambda x: x[0], reverse=True)
+    return [m for _, m in scored], made_call
+
+
+def _fetch_serpapi_jobs(
+    query: str,
+    *,
+    is_pakistan: bool,
+    city: str = "",
+) -> tuple[list[dict[str, str]], bool]:
+    api_key = (os.getenv("SERPAPI_KEY") or SERPAPI_KEY or "").strip()
+    if not api_key:
+        return [], False
+
+    loc_param = f"{city}, Pakistan" if (is_pakistan and city) else ("Pakistan" if is_pakistan else None)
+    q_param = query if is_pakistan else (f"{query} remote" if "remote" not in query.lower() else query)
+    cache_key = ("provider_serpapi", q_param.lower(), loc_param or "global", is_pakistan)
+    cached = _read_global_cache(cache_key)
+    if cached is not None:
+        return cached, False
+
+    params: dict[str, str] = {
+        "engine": "google_jobs",
+        "q": q_param,
+        "hl": "en",
+        "gl": "pk" if is_pakistan else "us",
+        "api_key": api_key,
+    }
+    if loc_param:
+        params["location"] = loc_param
+
+    try:
+        r = requests.get(SERPAPI_URL, params=params, timeout=PUBLIC_FEED_TIMEOUT_SECONDS)
+    except requests.RequestException as exc:
+        logger.warning("Upstream error source=serpapi summary=%s", type(exc).__name__)
+        return [], True
+
+    if not r.ok:
+        logger.warning("Upstream error source=serpapi status=%s", r.status_code)
+        return [], True
+
+    results: list[dict[str, str]] = []
+    for item in r.json().get("jobs_results") or []:
+        ext = item.get("detected_extensions") or {}
+        apply_opts = item.get("apply_options") or []
+        raw_link = ""
+        if isinstance(apply_opts, list) and apply_opts:
+            raw_link = str(apply_opts[0].get("link") or "")
+        if not raw_link:
+            raw_link = str(item.get("share_link") or "")
+        via = str(item.get("via") or "").strip()
+        if via.lower().startswith("via "):
+            via = via[4:].strip()
+
+        is_wfh = bool(ext.get("work_from_home"))
+        work_mode = "Remote" if (not is_pakistan or is_wfh) else "On-site / Hybrid"
+
+        results.append(
+            {
+                "job_title": str(item.get("title") or "").strip() or "Not specified",
+                "company_name": str(item.get("company_name") or "").strip() or "Not specified",
+                "location": str(item.get("location") or "").strip() or ("Pakistan" if is_pakistan else "Remote"),
+                "work_mode": work_mode,
+                "job_type": _normalize_job_type(ext.get("schedule_type")),
+                "salary": str(ext.get("salary") or "").strip() or "Not specified",
+                "posted_time": str(ext.get("posted_at") or "").strip() or "Not specified",
+                "source": via or "Google Jobs",
+                "apply_link": _safe_http_apply_link(raw_link),
+            }
+        )
+
+    _write_global_cache(cache_key, results)
+    return results, True
+
+
+def _run_fallback_providers(
+    session: SessionState,
+    *,
+    query: str,
+    city: str,
+    emp_type: JobTypeLiteral | None,
+    location_mode: LocationModeLiteral,
+    stage: int = 0,
+) -> bool:
+    """Populate session buckets via SerpApi (optional) and free public remote feeds."""
+    made_call = False
+
+    if stage == 0 and location_mode == "dual" and len(session.pakistan_jobs) == 0:
+        serp_pk, called = _fetch_serpapi_jobs(query, is_pakistan=True, city=city)
+        made_call = made_call or called
+        filtered_pk = [j for j in serp_pk if _matches_emp_types(j, emp_type)]
+        if filtered_pk:
+            with session.data_lock:
+                _append_unique_jobs(session.raw_pakistan_jobs, filtered_pk)
+                _append_unique_jobs(session.pakistan_jobs, filtered_pk)
+
+    if stage == 0 and len(session.remote_jobs) < 5:
+        serp_rm, called = _fetch_serpapi_jobs(query, is_pakistan=False)
+        made_call = made_call or called
+        filtered_rm = [j for j in serp_rm if _matches_emp_types(j, emp_type)]
+        if filtered_rm:
+            with session.data_lock:
+                _append_unique_jobs(session.raw_remote_jobs, filtered_rm)
+                _append_unique_jobs(session.remote_jobs, filtered_rm)
+
+    public_batches: list[list[dict[str, str]]] = []
+    if stage == 0:
+        remotive_jobs, c1 = _fetch_remotive_jobs(query)
+        jobicy_jobs, c2 = _fetch_jobicy_jobs(query)
+        arbeit_jobs, c3 = _fetch_arbeitnow_jobs(query, page=1)
+        made_call = made_call or c1 or c2 or c3
+        public_batches.extend([remotive_jobs, jobicy_jobs, arbeit_jobs])
+    else:
+        arbeit_jobs, c_more = _fetch_arbeitnow_jobs(query, page=stage + 1)
+        made_call = made_call or c_more
+        public_batches.append(arbeit_jobs)
+
+    combined = [
+        job
+        for batch in public_batches
+        for job in batch
+        if _matches_emp_types(job, emp_type)
+    ]
+    if combined:
+        with session.data_lock:
+            _append_unique_jobs(session.raw_remote_jobs, combined)
+            _append_unique_jobs(session.remote_jobs, combined)
+
+    return made_call
+
 
 def execute_session_search(
     session: SessionState,
@@ -789,9 +1238,8 @@ def execute_session_search(
     location_mode: LocationModeLiteral = "dual",
 ) -> bool:
     """
-    Fast first-chunk search (10 jobs PK + 10 jobs Remote) so initial results load in ~3-6s.
-    Deeper pages/regions load on demand via `execute_session_load_more`.
-    Returns True if any external JSearch call was executed.
+    Fast first-chunk search (10 jobs PK + 10 jobs Remote) with automatic SerpApi & free
+    public remote fallback (Remotive, Jobicy, Arbeitnow) when JSearch is rate-limited.
     """
     with session.data_lock:
         session.turn_call_count = 0
@@ -808,6 +1256,7 @@ def execute_session_search(
         session.effective_pk_date = date_posted
         session.effective_remote_date = date_posted
         session.expansion_stage = 0
+        session.provider_mode = "jsearch"
 
     pk_query = f"{query} {session.last_city}".strip() if session.last_city else query
     emp_type: JobTypeLiteral | None = (
@@ -851,13 +1300,28 @@ def execute_session_search(
             session.effective_remote_date = "month"
             _run(query, "all", True, "month", 1)
 
+    need_fallback = bool(session.last_upstream_error) or (len(session.remote_jobs) == 0)
+    if need_fallback:
+        fb_called = _run_fallback_providers(
+            session,
+            query=query,
+            city=session.last_city,
+            emp_type=emp_type,
+            location_mode=location_mode,
+            stage=0,
+        )
+        made_external_call = made_external_call or fb_called
+        if session.pakistan_jobs or session.remote_jobs:
+            session.provider_mode = "fallback"
+            session.last_upstream_error = None
+
     return made_external_call
 
 
 def execute_session_load_more(session: SessionState) -> bool:
     """
-    Fetch the next small chunk (page 2/3 or additional remote region) on demand when scrolling/expanding.
-    Returns True if at least one external JSearch call was executed.
+    Fetch the next small chunk on demand via active provider mode.
+    Returns True if at least one external call was executed.
     """
     if not session.last_query or session.expansion_stage >= MAX_EXPANSION_STAGE:
         return False
@@ -868,6 +1332,20 @@ def execute_session_load_more(session: SessionState) -> bool:
     emp_type: JobTypeLiteral | None = (
         session.last_job_types[0] if len(session.last_job_types) == 1 else None
     )
+    next_stage = session.expansion_stage + 1
+
+    if session.provider_mode == "fallback":
+        made_fb = _run_fallback_providers(
+            session,
+            query=query,
+            city=session.last_city,
+            emp_type=emp_type,
+            location_mode=session.last_location_mode,
+            stage=next_stage,
+        )
+        session.expansion_stage = next_stage
+        return made_fb
+
     made_external_call = False
 
     def _run(q: str, c: str | None, remote: bool, dp: DatePostedLiteral, pg: int) -> None:
@@ -887,7 +1365,6 @@ def execute_session_load_more(session: SessionState) -> bool:
         if called:
             made_external_call = True
 
-    next_stage = session.expansion_stage + 1
     if next_stage == 1:
         if session.last_location_mode == "dual":
             _run(pk_query, "pk", False, session.effective_pk_date, 2)
@@ -901,8 +1378,20 @@ def execute_session_load_more(session: SessionState) -> bool:
         if len(session.remote_jobs) < 30:
             _run(query, "ca", True, session.effective_remote_date, 1)
 
-    if not session.last_upstream_error:
-        session.expansion_stage = next_stage
+    if session.last_upstream_error:
+        fb_called = _run_fallback_providers(
+            session,
+            query=query,
+            city=session.last_city,
+            emp_type=emp_type,
+            location_mode=session.last_location_mode,
+            stage=next_stage,
+        )
+        made_external_call = made_external_call or fb_called
+        session.provider_mode = "fallback"
+        session.last_upstream_error = None
+
+    session.expansion_stage = next_stage
     return made_external_call
 
 

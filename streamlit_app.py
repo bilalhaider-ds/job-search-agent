@@ -18,6 +18,7 @@ st.set_page_config(
 # Sync Streamlit Community Cloud secrets into os.environ before importing agent modules
 _SECRET_KEYS = (
     "JSEARCH_API_KEY",
+    "SERPAPI_KEY",
     "OPENROUTER_API_KEY",
     "LLM_MODEL",
     "LLM_FALLBACK_MODEL",
