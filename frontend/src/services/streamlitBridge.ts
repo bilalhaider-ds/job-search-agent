@@ -133,6 +133,19 @@ export function getParentViewportHeight(): number {
   return 780;
 }
 
+export function getParentScrollMetrics(): { scrollY: number; viewportHeight: number } {
+  if (typeof window === 'undefined') {
+    return { scrollY: 0, viewportHeight: 780 };
+  }
+  try {
+    const sy = typeof window.parent?.scrollY === 'number' ? window.parent.scrollY : 0;
+    const vh = getParentViewportHeight();
+    return { scrollY: Math.max(0, sy), viewportHeight: vh };
+  } catch {
+    return { scrollY: 0, viewportHeight: 780 };
+  }
+}
+
 export function dispatchStreamlitAction(
   action: string,
   payload: Record<string, unknown> = {}
@@ -148,7 +161,7 @@ export function dispatchStreamlitAction(
         pendingRequests.delete(reqId);
         reject(new Error('Request timed out waiting for server response. Please retry.'));
       }
-    }, 90000);
+    }, 110000);
 
     pendingRequests.set(reqId, { resolve, reject, timeoutId });
 

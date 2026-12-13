@@ -1,6 +1,5 @@
 import hmac
 import os
-import sqlite3
 import uuid
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -25,6 +24,7 @@ _SECRET_KEYS = (
     "OWNER_PASSKEY",
     "DAILY_SEARCH_LIMIT",
     "DAILY_REFINE_LIMIT",
+    "TRUST_PROXY",
     "QUOTA_DB_PATH",
 )
 try:
@@ -161,7 +161,7 @@ def _handle_unlock(client_key: str, passkey: str) -> tuple[bool, str | None, str
     now_utc = datetime.now(timezone.utc)
     with api_server._quota_db_lock:
         api_server._init_quota_db(api_server.QUOTA_DB_PATH)
-        with sqlite3.connect(api_server.QUOTA_DB_PATH) as conn:
+        with api_server._connect_quota_db(api_server.QUOTA_DB_PATH) as conn:
             row = conn.execute(
                 "SELECT failed_count, locked_until FROM unlock_attempts WHERE client_key = ?",
                 (client_key,),

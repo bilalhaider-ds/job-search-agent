@@ -27,8 +27,8 @@ JSEARCH_URL = "https://api.openwebninja.com/jsearch/search"
 
 # Runtime guardrails and session state
 MAX_CALLS_PER_TURN = 8
-MAX_RETRIES = 2
-REQUEST_TIMEOUT_SECONDS = 45
+MAX_RETRIES = 1
+REQUEST_TIMEOUT_SECONDS = 15
 DEFAULT_NUM_RESULTS = 25
 MAX_NUM_RESULTS = 30
 _turn_call_count = 0

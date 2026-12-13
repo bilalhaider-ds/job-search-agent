@@ -229,8 +229,9 @@ export function SearchFilterBar({
   const matchingCities = rankSuggestions(CITY_SUGGESTIONS, filters.city, CITY_ALIASES, 8);
 
   useEffect(() => {
-    function handleOutsideClick(event: MouseEvent) {
-      const target = event.target as Node;
+    function handleOutsideClick(event: Event) {
+      const target = event.target as Node | null;
+      if (!target) return;
       if (roleBoxRef.current && !roleBoxRef.current.contains(target)) {
         setRoleDropdownOpen(false);
         setRoleActiveIndex(-1);
@@ -240,8 +241,12 @@ export function SearchFilterBar({
         setCityActiveIndex(-1);
       }
     }
+    document.addEventListener('pointerdown', handleOutsideClick);
     document.addEventListener('mousedown', handleOutsideClick);
-    return () => document.removeEventListener('mousedown', handleOutsideClick);
+    return () => {
+      document.removeEventListener('pointerdown', handleOutsideClick);
+      document.removeEventListener('mousedown', handleOutsideClick);
+    };
   }, []);
 
   const isOwnerUnlimited = Boolean(quota?.unlimited);
@@ -372,7 +377,7 @@ export function SearchFilterBar({
                   }}
                   onKeyDown={handleRoleKeyDown}
                   placeholder="Search roles or stack (e.g., Python Developer)"
-                  className={`w-full rounded-[var(--radius-sm)] border bg-[var(--color-surface-card)] py-[var(--space-2)] pr-[var(--space-3)] pl-9 text-[length:var(--type-body)] text-[var(--color-text-primary)] placeholder:text-[var(--color-text-muted)] transition-opacity duration-150 ease-out focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-accent)] ${
+                  className={`w-full rounded-[var(--radius-sm)] border bg-[var(--color-surface-card)] py-[var(--space-2)] pr-[var(--space-3)] pl-9 text-base sm:text-[length:var(--type-body)] text-[var(--color-text-primary)] placeholder:text-[var(--color-text-muted)] transition-opacity duration-150 ease-out focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-accent)] ${
                     queryError
                       ? 'border-[var(--color-status-danger)]'
                       : 'border-[var(--color-border-subtle)]'
@@ -395,14 +400,17 @@ export function SearchFilterBar({
                         id={`role-suggestion-${index}`}
                         role="option"
                         aria-selected={isActive}
-                        onMouseDown={(e) => {
+                        onPointerDown={(e) => {
                           e.preventDefault();
                           onQueryChange(suggestion);
                           setRoleDropdownOpen(false);
                           setRoleActiveIndex(-1);
                         }}
+                        onMouseDown={(e) => {
+                          e.preventDefault();
+                        }}
                         onMouseEnter={() => setRoleActiveIndex(index)}
-                        className={`flex cursor-pointer items-center gap-[var(--space-2)] rounded-[var(--radius-sm)] px-[var(--space-3)] py-[var(--space-2)] text-[length:var(--type-body)] transition-opacity duration-150 ${
+                        className={`flex min-h-[40px] cursor-pointer items-center gap-[var(--space-2)] rounded-[var(--radius-sm)] px-[var(--space-3)] py-2.5 text-sm sm:py-[var(--space-2)] sm:text-[length:var(--type-body)] transition-opacity duration-150 ${
                           isActive
                             ? 'bg-[var(--color-surface-subtle)] font-medium text-[var(--color-text-primary)]'
                             : 'text-[var(--color-text-primary)] hover:bg-[var(--color-surface-subtle)]'
@@ -458,7 +466,7 @@ export function SearchFilterBar({
                       ? 'Remote Only active'
                       : 'Pakistan city (optional)'
                   }
-                  className="w-full rounded-[var(--radius-sm)] border border-[var(--color-border-subtle)] bg-[var(--color-surface-card)] py-[var(--space-2)] pr-[var(--space-3)] pl-9 text-[length:var(--type-body)] text-[var(--color-text-primary)] placeholder:text-[var(--color-text-muted)] transition-opacity duration-150 ease-out focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-accent)] disabled:cursor-not-allowed disabled:bg-[var(--color-surface-subtle)] disabled:opacity-60"
+                  className="w-full rounded-[var(--radius-sm)] border border-[var(--color-border-subtle)] bg-[var(--color-surface-card)] py-[var(--space-2)] pr-[var(--space-3)] pl-9 text-base sm:text-[length:var(--type-body)] text-[var(--color-text-primary)] placeholder:text-[var(--color-text-muted)] transition-opacity duration-150 ease-out focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-accent)] disabled:cursor-not-allowed disabled:bg-[var(--color-surface-subtle)] disabled:opacity-60"
                 />
               </div>
 
@@ -477,14 +485,17 @@ export function SearchFilterBar({
                         id={`city-suggestion-${index}`}
                         role="option"
                         aria-selected={isActive}
-                        onMouseDown={(e) => {
+                        onPointerDown={(e) => {
                           e.preventDefault();
                           onCityChange(city);
                           setCityDropdownOpen(false);
                           setCityActiveIndex(-1);
                         }}
+                        onMouseDown={(e) => {
+                          e.preventDefault();
+                        }}
                         onMouseEnter={() => setCityActiveIndex(index)}
-                        className={`flex cursor-pointer items-center gap-[var(--space-2)] rounded-[var(--radius-sm)] px-[var(--space-3)] py-[var(--space-2)] text-[length:var(--type-body)] transition-opacity duration-150 ${
+                        className={`flex min-h-[40px] cursor-pointer items-center gap-[var(--space-2)] rounded-[var(--radius-sm)] px-[var(--space-3)] py-2.5 text-sm sm:py-[var(--space-2)] sm:text-[length:var(--type-body)] transition-opacity duration-150 ${
                           isActive
                             ? 'bg-[var(--color-surface-subtle)] font-medium text-[var(--color-text-primary)]'
                             : 'text-[var(--color-text-primary)] hover:bg-[var(--color-surface-subtle)]'
@@ -516,7 +527,7 @@ export function SearchFilterBar({
                   name="datePosted"
                   value={filters.datePosted}
                   onChange={(e) => onDatePostedChange(e.target.value as DatePostedOption)}
-                  className="w-full cursor-pointer rounded-[var(--radius-sm)] border border-[var(--color-border-subtle)] bg-[var(--color-surface-card)] py-[var(--space-2)] pr-[var(--space-2)] pl-9 text-[length:var(--type-body)] text-[var(--color-text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-accent)]"
+                  className="w-full cursor-pointer rounded-[var(--radius-sm)] border border-[var(--color-border-subtle)] bg-[var(--color-surface-card)] py-[var(--space-2)] pr-[var(--space-2)] pl-9 text-base sm:text-[length:var(--type-body)] text-[var(--color-text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-accent)]"
                 >
                   {RECENCY_OPTIONS.map((option) => (
                     <option key={option.value} value={option.value}>

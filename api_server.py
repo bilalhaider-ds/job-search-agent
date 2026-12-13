@@ -3,11 +3,13 @@ import hmac
 import json
 import logging
 import os
+import re
 import secrets
 import sqlite3
 import threading
 import time
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -113,6 +115,7 @@ class SessionState:
     last_upstream_error: tuple[int, str, str] | None = None
     last_accessed: float = field(default_factory=time.monotonic)
     lock: threading.Lock = field(default_factory=threading.Lock)
+    data_lock: threading.Lock = field(default_factory=threading.Lock)
 
 
 _sessions_lock = threading.Lock()
@@ -120,9 +123,16 @@ _sessions: dict[str, SessionState] = {}
 _quota_db_lock = threading.Lock()
 
 
+def _connect_quota_db(db_path: Path = QUOTA_DB_PATH) -> sqlite3.Connection:
+    conn = sqlite3.connect(db_path, timeout=30.0)
+    conn.execute("PRAGMA busy_timeout = 15000")
+    return conn
+
+
 def _init_quota_db(db_path: Path = QUOTA_DB_PATH) -> None:
     db_path.parent.mkdir(parents=True, exist_ok=True)
-    with sqlite3.connect(db_path) as conn:
+    with _connect_quota_db(db_path) as conn:
+        conn.execute("PRAGMA journal_mode = WAL")
         conn.execute(
             """
             CREATE TABLE IF NOT EXISTS daily_usage (
@@ -185,7 +195,7 @@ def _get_client_key(request: Request) -> str:
 def _read_usage_counts(client_key: str, usage_date: str) -> tuple[int, int]:
     with _quota_db_lock:
         _init_quota_db(QUOTA_DB_PATH)
-        with sqlite3.connect(QUOTA_DB_PATH) as conn:
+        with _connect_quota_db(QUOTA_DB_PATH) as conn:
             row = conn.execute(
                 """
                 SELECT search_count, refine_count
@@ -221,7 +231,7 @@ def _increment_usage_count(
     )
     with _quota_db_lock:
         _init_quota_db(QUOTA_DB_PATH)
-        with sqlite3.connect(QUOTA_DB_PATH) as conn:
+        with _connect_quota_db(QUOTA_DB_PATH) as conn:
             conn.execute(stmt, (client_key, usage_date))
             row = conn.execute(
                 """
@@ -282,7 +292,7 @@ def is_valid_owner(request: Request) -> bool:
 
     with _quota_db_lock:
         _init_quota_db(QUOTA_DB_PATH)
-        with sqlite3.connect(QUOTA_DB_PATH) as conn:
+        with _connect_quota_db(QUOTA_DB_PATH) as conn:
             row = conn.execute(
                 "SELECT expires_at FROM owner_sessions WHERE token_hash = ?",
                 (token_hash,),
@@ -490,17 +500,20 @@ def _fetch_jsearch_for_session(
     )
     is_pakistan_bucket = norm_country == "pk" and not remote_only
 
-    if cache_key in session.query_cache:
-        cached_jobs = session.query_cache[cache_key]
-        if is_pakistan_bucket:
-            _append_unique_jobs(session.raw_pakistan_jobs, cached_jobs)
-            _append_unique_jobs(session.pakistan_jobs, cached_jobs)
-        else:
-            _append_unique_jobs(session.raw_remote_jobs, cached_jobs)
-            _append_unique_jobs(session.remote_jobs, cached_jobs)
-        return cached_jobs, False
+    with session.data_lock:
+        if session.turn_call_count >= base_agent.MAX_CALLS_PER_TURN:
+            return [], False
+        if cache_key in session.query_cache:
+            cached_jobs = session.query_cache[cache_key]
+            if is_pakistan_bucket:
+                _append_unique_jobs(session.raw_pakistan_jobs, cached_jobs)
+                _append_unique_jobs(session.pakistan_jobs, cached_jobs)
+            else:
+                _append_unique_jobs(session.raw_remote_jobs, cached_jobs)
+                _append_unique_jobs(session.remote_jobs, cached_jobs)
+            return cached_jobs, False
+        session.turn_call_count += 1
 
-    session.turn_call_count += 1
     headers = {"X-Api-Key": base_agent.JSEARCH_API_KEY}
     params: dict[str, str] = {
         "query": search_query,
@@ -524,22 +537,24 @@ def _fetch_jsearch_for_session(
         logger.warning(
             "Upstream error source=jsearch status=504 summary=Request timed out after retries"
         )
-        session.last_upstream_error = (
-            503,
-            "UPSTREAM_ERROR",
-            "Job search provider timed out. Please retry in a moment.",
-        )
+        with session.data_lock:
+            session.last_upstream_error = (
+                503,
+                "UPSTREAM_ERROR",
+                "Job search provider timed out. Please retry in a moment.",
+            )
         return [], False
     except requests.RequestException as exc:
         logger.warning(
             "Upstream error source=jsearch status=502 summary=%s",
             type(exc).__name__,
         )
-        session.last_upstream_error = (
-            502,
-            "UPSTREAM_ERROR",
-            "Unable to reach the job search provider. Please retry shortly.",
-        )
+        with session.data_lock:
+            session.last_upstream_error = (
+                502,
+                "UPSTREAM_ERROR",
+                "Unable to reach the job search provider. Please retry shortly.",
+            )
         return [], False
 
     if not response.ok:
@@ -548,37 +563,39 @@ def _fetch_jsearch_for_session(
             "Upstream error source=jsearch status=%s summary=Non-OK HTTP response",
             status_code,
         )
-        if status_code == 429:
-            session.last_upstream_error = (
-                429,
-                "JSEARCH_RATE_LIMITED",
-                "Job search provider rate limit reached. Please retry in a moment.",
-            )
-        elif status_code >= 500:
-            session.last_upstream_error = (
-                502,
-                "UPSTREAM_ERROR",
-                f"Job search provider error (HTTP {status_code}). Please retry shortly.",
-            )
-        else:
-            session.last_upstream_error = (
-                502,
-                "UPSTREAM_ERROR",
-                f"Job search provider rejected the request (HTTP {status_code}).",
-            )
+        with session.data_lock:
+            if status_code == 429:
+                session.last_upstream_error = (
+                    429,
+                    "JSEARCH_RATE_LIMITED",
+                    "Job search provider rate limit reached. Please retry in a moment.",
+                )
+            elif status_code >= 500:
+                session.last_upstream_error = (
+                    502,
+                    "UPSTREAM_ERROR",
+                    f"Job search provider error (HTTP {status_code}). Please retry shortly.",
+                )
+            else:
+                session.last_upstream_error = (
+                    502,
+                    "UPSTREAM_ERROR",
+                    f"Job search provider rejected the request (HTTP {status_code}).",
+                )
         return [], False
 
     payload = response.json()
     raw_jobs = payload.get("data", [])[:clamped_results]
-    cleaned_jobs = _clean_jsearch_payload(raw_jobs, session.seen_links)
-    session.query_cache[cache_key] = cleaned_jobs
+    with session.data_lock:
+        cleaned_jobs = _clean_jsearch_payload(raw_jobs, session.seen_links)
+        session.query_cache[cache_key] = cleaned_jobs
 
-    if is_pakistan_bucket:
-        _append_unique_jobs(session.raw_pakistan_jobs, cleaned_jobs)
-        _append_unique_jobs(session.pakistan_jobs, cleaned_jobs)
-    else:
-        _append_unique_jobs(session.raw_remote_jobs, cleaned_jobs)
-        _append_unique_jobs(session.remote_jobs, cleaned_jobs)
+        if is_pakistan_bucket:
+            _append_unique_jobs(session.raw_pakistan_jobs, cleaned_jobs)
+            _append_unique_jobs(session.pakistan_jobs, cleaned_jobs)
+        else:
+            _append_unique_jobs(session.raw_remote_jobs, cleaned_jobs)
+            _append_unique_jobs(session.remote_jobs, cleaned_jobs)
 
     return cleaned_jobs, True
 
@@ -596,27 +613,30 @@ def execute_session_search(
     location_mode: LocationModeLiteral = "dual",
 ) -> bool:
     """
-    Run deterministic JSearch fan-out for a session with date fallback and multi-hub remote expansion.
+    Run deterministic concurrent JSearch fan-out with date fallback and smart rate-safe expansion.
     Returns True if any external JSearch call was executed.
     """
-    session.turn_call_count = 0
-    session.last_upstream_error = None
-    session.raw_pakistan_jobs = []
-    session.raw_remote_jobs = []
-    session.pakistan_jobs = []
-    session.remote_jobs = []
-    session.last_date_posted = date_posted
+    with session.data_lock:
+        session.turn_call_count = 0
+        session.last_upstream_error = None
+        session.raw_pakistan_jobs = []
+        session.raw_remote_jobs = []
+        session.pakistan_jobs = []
+        session.remote_jobs = []
+        session.last_date_posted = date_posted
 
     city_part = city.strip() if city else ""
     pk_query = f"{query} {city_part}".strip() if city_part else query
     types_list = job_types or []
     emp_type: JobTypeLiteral | None = types_list[0] if len(types_list) == 1 else None
     made_external_call = False
+    call_flag_lock = threading.Lock()
 
     def _run(q: str, c: str | None, remote: bool, dp: DatePostedLiteral) -> bool:
         nonlocal made_external_call
-        if session.last_upstream_error or session.turn_call_count >= base_agent.MAX_CALLS_PER_TURN:
-            return False
+        with session.data_lock:
+            if session.last_upstream_error or session.turn_call_count >= base_agent.MAX_CALLS_PER_TURN:
+                return False
         _, called = _fetch_jsearch_for_session(
             session,
             query=q,
@@ -626,31 +646,67 @@ def execute_session_search(
             date_posted=dp,
             num_results=base_agent.MAX_NUM_RESULTS,
         )
-        made_external_call = made_external_call or called
+        if called:
+            with call_flag_lock:
+                made_external_call = True
         return True
 
-    if location_mode == "dual":
-        _run(pk_query, "pk", False, date_posted)
-        if date_posted == "today" and len(session.pakistan_jobs) < 5:
-            _run(pk_query, "pk", False, "week")
-        if date_posted in {"today", "week"} and len(session.pakistan_jobs) < 10:
-            _run(pk_query, "pk", False, "month")
+    def _run_batch(tasks: list[tuple[str, str | None, bool, DatePostedLiteral]]) -> None:
+        if not tasks:
+            return
+        if len(tasks) == 1:
+            _run(*tasks[0])
+            return
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            futures = [pool.submit(_run, *task) for task in tasks]
+            for fut in futures:
+                fut.result()
 
+    # Phase 1: Parallel initial query for fast ~4-7s response
+    if location_mode == "dual":
+        _run_batch([
+            (pk_query, "pk", False, date_posted),
+            (query, "all", True, date_posted),
+        ])
+    else:
+        _run_batch([
+            (query, "all", True, date_posted),
+            (query, "us", True, date_posted),
+        ])
+
+    if session.last_upstream_error:
+        return made_external_call
+
+    # Phase 2: Conditional date fallback only if results are genuinely empty/sparse
+    fallback_tasks: list[tuple[str, str | None, bool, DatePostedLiteral]] = []
     remote_date: DatePostedLiteral = date_posted
-    _run(query, "all", True, remote_date)
+
+    if location_mode == "dual":
+        if date_posted == "today" and len(session.pakistan_jobs) == 0:
+            fallback_tasks.append((pk_query, "pk", False, "week"))
+        elif date_posted in {"today", "week"} and len(session.pakistan_jobs) < 5:
+            fallback_tasks.append((pk_query, "pk", False, "month"))
+
     if date_posted == "today" and len(session.remote_jobs) < 5:
         remote_date = "week"
-        _run(query, "all", True, remote_date)
-    if date_posted in {"today", "week"} and len(session.remote_jobs) < 8:
+        fallback_tasks.append((query, "all", True, remote_date))
+    elif date_posted in {"today", "week"} and len(session.remote_jobs) < 8:
         remote_date = "month"
-        _run(query, "all", True, remote_date)
+        fallback_tasks.append((query, "all", True, remote_date))
 
-    remote_target = 45 if location_mode == "dual" else 70
-    for region in REMOTE_EXPANSION_COUNTRIES:
-        if len(session.remote_jobs) >= remote_target:
+    if fallback_tasks:
+        _run_batch(fallback_tasks)
+
+    if session.last_upstream_error:
+        return made_external_call
+
+    # Phase 3: Targeted remote hub expansion ONLY when remote bucket needs more coverage
+    remote_target = 12 if location_mode == "dual" else 20
+    extra_regions = ("us", "gb") if location_mode == "dual" else ("gb", "ca")
+    for region in extra_regions:
+        if len(session.remote_jobs) >= remote_target or session.last_upstream_error:
             break
-        if not _run(query, region, True, remote_date):
-            break
+        _run(query, region, True, remote_date)
 
     return made_external_call
 
@@ -768,8 +824,164 @@ def _make_filter_tool(session: SessionState):
 API_REFINE_SYSTEM_PROMPT = """
 You are an in-session job filter assistant.
 Use `filter_current_jobs` to apply the user's follow-up refinement to the current session's already-fetched jobs.
-Do NOT invent external searches or rewrite job lists. Call `filter_current_jobs` once with the exact structured filters and respond with a single brief confirmation sentence.
+Important rules:
+- When filtering Pakistan cities (e.g., Lahore, Karachi, Islamabad), NEVER pass `work_mode="remote"` alongside `city`, and use `scope="pakistan"` unless user also asked to wipe remote jobs (`"Lahore only"`).
+- If user wants BOTH remote jobs AND a specific city (`"remote or Lahore"`), call `filter_current_jobs(city="Lahore", scope="pakistan")` so `remote_jobs` stays intact!
+- Do NOT invent external searches or rewrite job lists. Call `filter_current_jobs` once and respond with a single brief confirmation sentence.
 """
+
+
+KNOWN_PK_CITIES: tuple[str, ...] = (
+    "lahore",
+    "karachi",
+    "islamabad",
+    "rawalpindi",
+    "faisalabad",
+    "multan",
+    "peshawar",
+    "quetta",
+    "sialkot",
+    "gujranwala",
+    "hyderabad",
+    "abbottabad",
+    "bahawalpur",
+)
+CITY_SYNONYMS: dict[str, str] = {
+    "lhr": "lahore",
+    "khi": "karachi",
+    "isb": "islamabad",
+    "rwp": "rawalpindi",
+    "fsd": "faisalabad",
+}
+
+
+def _try_deterministic_refine(session: SessionState, instruction: str) -> bool:
+    """
+    Apply unambiguous local filter instructions (cities, remote/PK scope, job types, salary)
+    without burning OpenRouter calls or breaking OR-style remote+city queries.
+    Returns True if handled completely, False if LLM fallback is needed.
+    """
+    text = re.sub(r"[^a-z0-9\s-]", " ", instruction.lower()).strip()
+    tokens = text.split()
+    if not tokens:
+        return False
+
+    exclude_types: list[str] = []
+    include_types: list[str] = []
+    matched_cities: list[str] = []
+    salary_only = False
+    wants_remote = False
+    wants_pakistan = False
+    is_negated = False
+
+    recognized_indices: set[int] = set()
+    negators = {"no", "without", "exclude", "excluding", "remove", "hide", "skip", "not"}
+    fillers = {
+        "keep", "only", "just", "filter", "to", "and", "or", "in", "from", "show",
+        "me", "jobs", "roles", "listings", "positions", "all", "are", "with", "on",
+    }
+
+    type_map = {
+        "intern": "INTERN",
+        "interns": "INTERN",
+        "internship": "INTERN",
+        "internships": "INTERN",
+        "contract": "CONTRACTOR",
+        "contracts": "CONTRACTOR",
+        "contractor": "CONTRACTOR",
+        "contractors": "CONTRACTOR",
+        "freelance": "CONTRACTOR",
+        "part-time": "PARTTIME",
+        "parttime": "PARTTIME",
+        "full-time": "FULLTIME",
+        "fulltime": "FULLTIME",
+    }
+
+    for idx, tok in enumerate(tokens):
+        if tok in negators:
+            is_negated = True
+            recognized_indices.add(idx)
+            continue
+        if tok in fillers:
+            recognized_indices.add(idx)
+            continue
+        if tok in KNOWN_PK_CITIES:
+            matched_cities.append(tok)
+            is_negated = False
+            recognized_indices.add(idx)
+            continue
+        if tok in CITY_SYNONYMS:
+            matched_cities.append(CITY_SYNONYMS[tok])
+            is_negated = False
+            recognized_indices.add(idx)
+            continue
+        if tok in type_map:
+            code = type_map[tok]
+            if is_negated:
+                exclude_types.append(code)
+            else:
+                include_types.append(code)
+            recognized_indices.add(idx)
+            continue
+        if tok in {"salary", "salaries", "paid"}:
+            salary_only = True
+            is_negated = False
+            recognized_indices.add(idx)
+            continue
+        if tok in {"remote", "wfh"}:
+            wants_remote = True
+            is_negated = False
+            recognized_indices.add(idx)
+            continue
+        if tok in {"pakistan", "pk", "onsite", "on-site", "hybrid", "physical"}:
+            wants_pakistan = True
+            is_negated = False
+            recognized_indices.add(idx)
+            continue
+
+    if len(recognized_indices) != len(tokens):
+        return False
+
+    has_action = bool(
+        exclude_types or include_types or matched_cities or salary_only or wants_remote or wants_pakistan
+    )
+    if not has_action:
+        return False
+
+    def _filter_cities(jobs: list[dict[str, str]]) -> list[dict[str, str]]:
+        if not matched_cities:
+            return jobs
+        return [
+            j for j in jobs if any(c in j.get("location", "").lower() for c in matched_cities)
+        ]
+
+    pk_filtered = _filter_job_list(
+        session.pakistan_jobs,
+        exclude_job_types=exclude_types,
+        include_job_types=include_types,
+        salary_only=salary_only,
+    )
+    rm_filtered = _filter_job_list(
+        session.remote_jobs,
+        exclude_job_types=exclude_types,
+        include_job_types=include_types,
+        salary_only=salary_only,
+    )
+
+    if matched_cities and wants_remote:
+        # "remote or Lahore" -> keep matching Pakistan cities + all global remote jobs
+        pk_filtered = _filter_cities(pk_filtered)
+    elif matched_cities:
+        pk_filtered = _filter_cities(pk_filtered)
+        rm_filtered = []
+    elif wants_remote and not wants_pakistan:
+        pk_filtered = []
+    elif wants_pakistan and not wants_remote:
+        rm_filtered = []
+
+    session.pakistan_jobs = pk_filtered
+    session.remote_jobs = rm_filtered
+    return True
 
 
 def _extract_status_code(exc: Exception) -> int | None:
@@ -854,6 +1066,9 @@ def _build_llm(model_name: str) -> ChatOpenAI:
 
 
 def _invoke_refine_with_retry(session: SessionState, instruction: str) -> None:
+    if _try_deterministic_refine(session, instruction):
+        return
+
     filter_tool = _make_filter_tool(session)
     primary_agent = create_agent(
         model=base_agent.llm,
@@ -1014,7 +1229,7 @@ def owner_unlock_endpoint(payload: UnlockRequest, request: Request) -> JSONRespo
 
     with _quota_db_lock:
         _init_quota_db(QUOTA_DB_PATH)
-        with sqlite3.connect(QUOTA_DB_PATH) as conn:
+        with _connect_quota_db(QUOTA_DB_PATH) as conn:
             row = conn.execute(
                 "SELECT failed_count, locked_until FROM unlock_attempts WHERE client_key = ?",
                 (client_key,),
@@ -1102,7 +1317,7 @@ def owner_logout_endpoint(request: Request) -> JSONResponse:
         token_hash = _hash_token(raw_token)
         with _quota_db_lock:
             _init_quota_db(QUOTA_DB_PATH)
-            with sqlite3.connect(QUOTA_DB_PATH) as conn:
+            with _connect_quota_db(QUOTA_DB_PATH) as conn:
                 conn.execute(
                     "DELETE FROM owner_sessions WHERE token_hash = ?",
                     (token_hash,),

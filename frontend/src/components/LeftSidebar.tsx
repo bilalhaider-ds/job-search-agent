@@ -187,7 +187,7 @@ export function LeftSidebar({
               placeholder="e.g., Lahore only, no internships"
               aria-invalid={Boolean(refinementError)}
               aria-describedby={refinementError ? 'sidebar-refine-error' : undefined}
-              className={`w-full resize-none rounded-[var(--radius-md)] border bg-[var(--color-surface-subtle)] p-[var(--space-3)] text-[length:var(--type-body)] text-[var(--color-text-primary)] placeholder:text-[var(--color-text-muted)] focus-visible:bg-[var(--color-surface-card)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-accent)] ${
+              className={`w-full resize-none rounded-[var(--radius-md)] border bg-[var(--color-surface-subtle)] p-[var(--space-3)] text-base sm:text-[length:var(--type-body)] text-[var(--color-text-primary)] placeholder:text-[var(--color-text-muted)] focus-visible:bg-[var(--color-surface-card)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-accent)] ${
                 refinementError
                   ? 'border-[var(--color-status-danger)]'
                   : 'border-[var(--color-border-subtle)]'

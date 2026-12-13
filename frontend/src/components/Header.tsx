@@ -54,7 +54,7 @@ export function Header({
 
   return (
     <header className="border-b border-[var(--color-border-subtle)] bg-[var(--color-surface-card)]">
-      <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-[var(--space-3)] px-[var(--space-3)] py-[var(--space-3)] sm:px-[var(--space-6)] lg:px-[var(--space-8)]">
+      <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-[var(--space-2)] px-[var(--space-2)] py-[var(--space-3)] sm:gap-[var(--space-3)] sm:px-[var(--space-6)] lg:px-[var(--space-8)]">
         <div className="flex min-w-0 items-center gap-[var(--space-2)] sm:gap-[var(--space-3)]">
           <button
             type="button"

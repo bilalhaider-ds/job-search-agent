@@ -15,7 +15,13 @@ const DEFAULT_API_BASE = 'http://127.0.0.1:8000';
 
 function getApiBaseUrl(): string {
   const configured = (import.meta.env.VITE_API_BASE_URL as string | undefined)?.trim();
-  return (configured || DEFAULT_API_BASE).replace(/\/$/, '');
+  if (configured) {
+    return configured.replace(/\/$/, '');
+  }
+  if (typeof window !== 'undefined' && window.location.hostname) {
+    return `${window.location.protocol}//${window.location.hostname}:8000`;
+  }
+  return DEFAULT_API_BASE;
 }
 
 export class ApiRequestError extends Error {

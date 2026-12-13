@@ -392,17 +392,33 @@ export function App() {
 
   useEffect(() => {
     if (!isStreamlitEmbedded()) return;
+    let baseViewportHeight = getParentViewportHeight();
+
     const syncHeight = () => {
       const shell = shellRef.current;
       const mainInner = mainInnerRef.current;
       if (!shell || !mainInner) return;
+
+      // Avoid resizing iframe while mobile soft keyboard has an input focused (Samsung Internet fix)
+      const activeTag = document.activeElement?.tagName;
+      const isEditingInput =
+        activeTag === 'INPUT' || activeTag === 'TEXTAREA' || activeTag === 'SELECT';
+      if (isEditingInput) {
+        return;
+      }
+
+      const currentParentHeight = getParentViewportHeight();
+      if (currentParentHeight > baseViewportHeight) {
+        baseViewportHeight = currentParentHeight;
+      }
+
       const headerEl = shell.querySelector('header');
       const footerEl = shell.querySelector('footer');
       const headerH = headerEl ? headerEl.getBoundingClientRect().height : 0;
       const mainH = mainInner.scrollHeight;
       const footerH = footerEl ? footerEl.getBoundingClientRect().height : 0;
       const naturalHeight = headerH + mainH + footerH + 88;
-      const targetHeight = Math.max(naturalHeight, getParentViewportHeight());
+      const targetHeight = Math.max(naturalHeight, baseViewportHeight);
       publishStreamlitFrameHeight(targetHeight);
     };
 

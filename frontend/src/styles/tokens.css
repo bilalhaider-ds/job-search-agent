@@ -18,6 +18,7 @@
   --color-surface-subtle: #f7f8fa;
   --color-surface-inverse: #141518;
   --color-surface-inverse-subtle: #24262b;
+  --color-surface-backdrop: rgba(243, 244, 246, 0.86);
 
   /* Text */
   --color-text-primary: #141518;
@@ -74,6 +75,7 @@
   --color-surface-subtle: #1d2027;
   --color-surface-inverse: #f5f6f8;
   --color-surface-inverse-subtle: #e4e7ec;
+  --color-surface-backdrop: rgba(13, 14, 17, 0.86);
 
   /* Text */
   --color-text-primary: #f3f4f6;
