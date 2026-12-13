@@ -1,5 +1,6 @@
 import json
 import os
+import threading
 import time
 from typing import Literal
 
@@ -29,11 +30,14 @@ JSEARCH_URL = "https://api.openwebninja.com/jsearch/search"
 MAX_CALLS_PER_TURN = 8
 MAX_RETRIES = 1
 REQUEST_TIMEOUT_SECONDS = 15
+JSEARCH_MIN_INTERVAL_SECONDS = 1.25
 DEFAULT_NUM_RESULTS = 25
 MAX_NUM_RESULTS = 30
 _turn_call_count = 0
 _query_cache: dict[tuple, str] = {}
 _session_seen_links: set[str] = set()
+_jsearch_rate_lock = threading.Lock()
+_last_jsearch_call_at = 0.0
 
 
 def _reset_turn_state() -> None:
@@ -67,14 +71,26 @@ def _format_salary(job: dict) -> str:
     return "Not specified"
 
 
+def _pace_jsearch_request() -> None:
+    """Enforce >= JSEARCH_MIN_INTERVAL_SECONDS spacing across concurrent server requests."""
+    global _last_jsearch_call_at
+    with _jsearch_rate_lock:
+        now = time.monotonic()
+        elapsed = now - _last_jsearch_call_at
+        if elapsed < JSEARCH_MIN_INTERVAL_SECONDS:
+            time.sleep(JSEARCH_MIN_INTERVAL_SECONDS - elapsed)
+        _last_jsearch_call_at = time.monotonic()
+
+
 def _request_with_retry(url: str, headers: dict, params: dict) -> requests.Response:
-    """Perform GET request with basic backoff for transient 429/5xx failures."""
+    """Perform paced GET request with backoff for transient 429/5xx failures."""
     last_exc: Exception | None = None
     for attempt in range(MAX_RETRIES + 1):
         try:
+            _pace_jsearch_request()
             response = requests.get(url, headers=headers, params=params, timeout=REQUEST_TIMEOUT_SECONDS)
             if response.status_code in {429, 500, 502, 503, 504} and attempt < MAX_RETRIES:
-                wait_seconds = 2 ** attempt
+                wait_seconds = 2.5 if response.status_code == 429 else 1.5
                 print(f"[Retry] HTTP {response.status_code}. Retrying in {wait_seconds}s...")
                 time.sleep(wait_seconds)
                 continue
@@ -82,7 +98,7 @@ def _request_with_retry(url: str, headers: dict, params: dict) -> requests.Respo
         except requests.RequestException as exc:
             last_exc = exc
             if attempt < MAX_RETRIES:
-                wait_seconds = 2 ** attempt
+                wait_seconds = 1.5
                 print(f"[Retry] Network error. Retrying in {wait_seconds}s...")
                 time.sleep(wait_seconds)
             else:

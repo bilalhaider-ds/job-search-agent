@@ -9,7 +9,6 @@ import sqlite3
 import threading
 import time
 import uuid
-from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -613,7 +612,7 @@ def execute_session_search(
     location_mode: LocationModeLiteral = "dual",
 ) -> bool:
     """
-    Run deterministic concurrent JSearch fan-out with date fallback and smart rate-safe expansion.
+    Run paced sequential JSearch fan-out so OpenWebNinja RPS limits are respected across users.
     Returns True if any external JSearch call was executed.
     """
     with session.data_lock:
@@ -630,7 +629,6 @@ def execute_session_search(
     types_list = job_types or []
     emp_type: JobTypeLiteral | None = types_list[0] if len(types_list) == 1 else None
     made_external_call = False
-    call_flag_lock = threading.Lock()
 
     def _run(q: str, c: str | None, remote: bool, dp: DatePostedLiteral) -> bool:
         nonlocal made_external_call
@@ -647,62 +645,27 @@ def execute_session_search(
             num_results=base_agent.MAX_NUM_RESULTS,
         )
         if called:
-            with call_flag_lock:
-                made_external_call = True
-        return True
+            made_external_call = True
+        return session.last_upstream_error is None
 
-    def _run_batch(tasks: list[tuple[str, str | None, bool, DatePostedLiteral]]) -> None:
-        if not tasks:
-            return
-        if len(tasks) == 1:
-            _run(*tasks[0])
-            return
-        with ThreadPoolExecutor(max_workers=2) as pool:
-            futures = [pool.submit(_run, *task) for task in tasks]
-            for fut in futures:
-                fut.result()
-
-    # Phase 1: Parallel initial query for fast ~4-7s response
     if location_mode == "dual":
-        _run_batch([
-            (pk_query, "pk", False, date_posted),
-            (query, "all", True, date_posted),
-        ])
-    else:
-        _run_batch([
-            (query, "all", True, date_posted),
-            (query, "us", True, date_posted),
-        ])
+        if _run(pk_query, "pk", False, date_posted):
+            if date_posted == "today" and len(session.pakistan_jobs) == 0:
+                _run(pk_query, "pk", False, "week")
+            elif date_posted in {"today", "week"} and len(session.pakistan_jobs) < 5:
+                _run(pk_query, "pk", False, "month")
 
-    if session.last_upstream_error:
-        return made_external_call
-
-    # Phase 2: Conditional date fallback only if results are genuinely empty/sparse
-    fallback_tasks: list[tuple[str, str | None, bool, DatePostedLiteral]] = []
     remote_date: DatePostedLiteral = date_posted
+    if not session.last_upstream_error and _run(query, "all", True, remote_date):
+        if date_posted == "today" and len(session.remote_jobs) < 5:
+            remote_date = "week"
+            _run(query, "all", True, remote_date)
+        elif date_posted in {"today", "week"} and len(session.remote_jobs) < 8:
+            remote_date = "month"
+            _run(query, "all", True, remote_date)
 
-    if location_mode == "dual":
-        if date_posted == "today" and len(session.pakistan_jobs) == 0:
-            fallback_tasks.append((pk_query, "pk", False, "week"))
-        elif date_posted in {"today", "week"} and len(session.pakistan_jobs) < 5:
-            fallback_tasks.append((pk_query, "pk", False, "month"))
-
-    if date_posted == "today" and len(session.remote_jobs) < 5:
-        remote_date = "week"
-        fallback_tasks.append((query, "all", True, remote_date))
-    elif date_posted in {"today", "week"} and len(session.remote_jobs) < 8:
-        remote_date = "month"
-        fallback_tasks.append((query, "all", True, remote_date))
-
-    if fallback_tasks:
-        _run_batch(fallback_tasks)
-
-    if session.last_upstream_error:
-        return made_external_call
-
-    # Phase 3: Targeted remote hub expansion ONLY when remote bucket needs more coverage
     remote_target = 12 if location_mode == "dual" else 20
-    extra_regions = ("us", "gb") if location_mode == "dual" else ("gb", "ca")
+    extra_regions = ("us", "gb") if location_mode == "dual" else ("us", "gb", "ca")
     for region in extra_regions:
         if len(session.remote_jobs) >= remote_target or session.last_upstream_error:
             break
