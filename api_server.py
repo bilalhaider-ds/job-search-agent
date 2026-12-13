@@ -799,19 +799,68 @@ JOBICY_URL = "https://jobicy.com/api/v2/remote-jobs"
 ARBEITNOW_URL = "https://www.arbeitnow.com/api/job-board-api"
 SERPAPI_URL = "https://serpapi.com/search.json"
 
-_QUERY_SYNONYMS: dict[str, tuple[str, ...]] = {
-    "developer": ("engineer", "dev"),
-    "engineer": ("developer", "eng"),
-    "fullstack": ("full-stack", "full", "stack"),
-    "full-stack": ("fullstack", "full", "stack"),
-    "frontend": ("front-end", "react", "vue", "angular"),
-    "backend": ("back-end", "api", "python", "node", "java"),
+_GENERIC_ROLE_TOKENS: frozenset[str] = frozenset(
+    {
+        "developer",
+        "developers",
+        "engineer",
+        "engineers",
+        "dev",
+        "eng",
+        "programmer",
+        "coder",
+        "analyst",
+        "specialist",
+        "architect",
+        "manager",
+        "lead",
+        "consultant",
+        "intern",
+        "interns",
+        "internship",
+        "junior",
+        "jr",
+        "associate",
+        "mid",
+        "senior",
+        "sr",
+        "staff",
+        "principal",
+        "remote",
+        "tech",
+        "jobs",
+        "job",
+        "role",
+        "roles",
+    }
+)
+
+_STACK_SYNONYMS: dict[str, tuple[str, ...]] = {
     "python": ("django", "fastapi", "flask"),
-    "ml": ("machine", "learning", "ai", "data"),
-    "ai": ("llm", "generative", "machine", "learning", "ml"),
-    "cybersecurity": ("security", "soc", "infosec", "appsec"),
-    "devops": ("sre", "cloud", "kubernetes", "platform"),
+    "fullstack": ("full-stack",),
+    "full-stack": ("fullstack",),
+    "frontend": ("front-end", "react", "vue", "angular", "next.js"),
+    "backend": ("back-end",),
+    "react": ("reactjs", "react.js"),
+    "node": ("nodejs", "node.js", "express"),
+    "ml": ("machine learning", "ai", "pytorch", "tensorflow"),
+    "ai": ("llm", "generative ai", "machine learning", "ml"),
+    "cybersecurity": ("infosec", "appsec", "soc", "pentest", "security"),
+    "devops": ("sre", "kubernetes", "terraform", "ci/cd"),
+    "data": ("analytics", "etl", "sql", "bi"),
+    "scientist": ("science", "machine learning", "analytics"),
 }
+
+_NOISE_ROLE_EXCLUDE: tuple[str, ...] = (
+    "account executive",
+    "sales engineer",
+    "presales",
+    "pre-sales",
+    "customer support",
+    "service desk",
+    "recruiter",
+    "talent acquisition",
+)
 
 
 def _safe_http_apply_link(raw_url: str | None) -> str:
@@ -872,39 +921,96 @@ def _format_posted_time(raw: Any) -> str:
     return dt.strftime("%Y-%m-%d")
 
 
-def _expand_query_tokens(query: str) -> tuple[list[str], list[str]]:
-    base = [t for t in re.split(r"[\s/(),+-]+", query.lower()) if len(t) >= 2]
-    expanded: list[str] = []
-    for tok in base:
-        if tok not in expanded:
-            expanded.append(tok)
-        for syn in _QUERY_SYNONYMS.get(tok, ()):
-            if syn not in expanded:
-                expanded.append(syn)
-    return base, expanded
+def _strip_html_snippet(raw_html: Any, limit: int = 1800) -> str:
+    text = re.sub(r"<[^>]+>", " ", str(raw_html or ""))
+    return re.sub(r"\s+", " ", text).strip()[:limit]
+
+
+def _split_query_tokens(query: str) -> tuple[list[str], list[str], list[str]]:
+    """Return (specific_tech_tokens, role_tokens, narrow_stack_synonyms)."""
+    raw_tokens = [t for t in re.split(r"[\s/(),+]+", query.lower()) if len(t) >= 2]
+    specific: list[str] = []
+    role_tokens: list[str] = []
+    for tok in raw_tokens:
+        if tok in _GENERIC_ROLE_TOKENS:
+            if tok not in role_tokens:
+                role_tokens.append(tok)
+        elif tok not in specific:
+            specific.append(tok)
+
+    # Keep broad nouns like "software" in specific when queried alongside generic roles
+    if not specific and "software" in raw_tokens:
+        specific = ["software"]
+    elif "software" in specific and len(specific) > 1:
+        # e.g., "Senior Software Python Engineer" -> keep "python" as primary, "software" secondary
+        specific = [t for t in specific if t != "software"]
+        role_tokens.append("software")
+
+    synonyms: list[str] = []
+    for tok in specific:
+        for syn in _STACK_SYNONYMS.get(tok, ()):
+            if syn not in specific and syn not in synonyms:
+                synonyms.append(syn)
+    return specific, role_tokens, synonyms
+
+
+def _contains_word(text: str, term: str) -> bool:
+    if not text or not term:
+        return False
+    return bool(re.search(rf"(?<![a-z0-9]){re.escape(term)}(?![a-z0-9])", text))
 
 
 def _score_fallback_job(
     title: str,
     tags_text: str,
-    base_tokens: list[str],
-    expanded_tokens: list[str],
+    desc_text: str,
+    specific_tokens: list[str],
+    role_tokens: list[str],
+    synonyms: list[str],
 ) -> int:
     title_l = title.lower()
-    hay = f"{title_l} {tags_text.lower()}"
-    score = 0
-    for tok in base_tokens:
-        if tok in title_l:
-            score += 10
-        elif tok in hay:
-            score += 4
-    if score == 0:
-        for tok in expanded_tokens:
-            if tok in title_l:
-                score += 5
-            elif tok in hay:
-                score += 2
-    return score
+    tags_l = tags_text.lower()
+    desc_l = desc_text.lower()
+
+    if specific_tokens:
+        spec_score = 0
+        for tok in specific_tokens:
+            if _contains_word(title_l, tok):
+                spec_score += 120
+            elif _contains_word(tags_l, tok):
+                spec_score += 60
+            elif _contains_word(desc_l, tok):
+                spec_score += 25
+            elif tok == "full-stack" and _contains_word(f"{title_l} {tags_l}", "full stack"):
+                spec_score += 100
+
+        if spec_score == 0:
+            for syn in synonyms:
+                if _contains_word(title_l, syn):
+                    spec_score += 55
+                elif _contains_word(tags_l, syn):
+                    spec_score += 30
+                elif _contains_word(desc_l, syn):
+                    spec_score += 12
+
+        # Strictly reject unrelated jobs that only share generic words like "Developer"
+        if spec_score == 0:
+            return 0
+
+        if "software" in specific_tokens and any(noise in title_l for noise in _NOISE_ROLE_EXCLUDE):
+            return 0
+
+        role_bonus = sum(5 for rt in role_tokens if _contains_word(title_l, rt))
+        return spec_score + role_bonus
+
+    # Purely role-level queries with zero stack tokens (e.g. "Engineering Lead")
+    if any(noise in title_l for noise in _NOISE_ROLE_EXCLUDE):
+        return 0
+    role_score = sum(
+        40 if _contains_word(title_l, rt) else (15 if _contains_word(tags_l, rt) else 0)
+        for rt in role_tokens
+    )
+    return role_score
 
 
 def _matches_emp_types(job: dict[str, str], emp_type: JobTypeLiteral | None) -> bool:
@@ -914,48 +1020,40 @@ def _matches_emp_types(job: dict[str, str], emp_type: JobTypeLiteral | None) -> 
     return jt == "NOT SPECIFIED" or emp_type in jt
 
 
-def _fetch_remotive_jobs(query: str) -> tuple[list[dict[str, str]], bool]:
-    cache_key = ("provider_remotive", query.lower().strip())
+def _fetch_remotive_jobs(query: str) -> tuple[list[tuple[int, dict[str, str]]], bool]:
+    specific, role_tokens, synonyms = _split_query_tokens(query)
+    search_term = " ".join(specific) if specific else query.strip()
+    cache_key = ("provider_remotive_v3", search_term.lower(), tuple(role_tokens))
     cached = _read_global_cache(cache_key)
     if cached is not None:
-        return cached, False
+        return [(int(item.get("_score", 10)), {k: v for k, v in item.items() if k != "_score"}) for item in cached], False
 
     raw_jobs: list[dict] = []
     made_call = False
     try:
         r = requests.get(
             REMOTIVE_URL,
-            params={"search": query, "limit": "30"},
+            params={"search": search_term, "limit": "40"},
             headers={"User-Agent": "RoleBridge/1.0"},
             timeout=PUBLIC_FEED_TIMEOUT_SECONDS,
         )
         made_call = True
         if r.ok:
             raw_jobs = r.json().get("jobs") or []
-        if len(raw_jobs) < 5:
-            r2 = requests.get(
-                REMOTIVE_URL,
-                params={"category": "software-dev", "limit": "50"},
-                headers={"User-Agent": "RoleBridge/1.0"},
-                timeout=PUBLIC_FEED_TIMEOUT_SECONDS,
-            )
-            made_call = True
-            if r2.ok:
-                existing_ids = {item.get("id") for item in raw_jobs}
-                for item in r2.json().get("jobs") or []:
-                    if item.get("id") not in existing_ids:
-                        raw_jobs.append(item)
     except requests.RequestException as exc:
         logger.warning("Upstream error source=remotive summary=%s", type(exc).__name__)
         return [], made_call
 
-    base_tokens, exp_tokens = _expand_query_tokens(query)
     scored: list[tuple[int, dict[str, str]]] = []
+    cache_rows: list[dict[str, str]] = []
     for item in raw_jobs:
         title = str(item.get("title") or "").strip() or "Not specified"
         tags = " ".join(str(t) for t in (item.get("tags") or []))
         cat = str(item.get("category") or "")
-        score = _score_fallback_job(title, f"{tags} {cat}", base_tokens, exp_tokens)
+        desc = _strip_html_snippet(item.get("description"))
+        score = _score_fallback_job(title, f"{tags} {cat}", desc, specific, role_tokens, synonyms)
+        if score <= 0:
+            continue
         salary_str = str(item.get("salary") or "").strip() or "Not specified"
         mapped = {
             "job_title": title,
@@ -969,16 +1067,23 @@ def _fetch_remotive_jobs(query: str) -> tuple[list[dict[str, str]], bool]:
             "apply_link": _safe_http_apply_link(item.get("url")),
         }
         scored.append((score, mapped))
+        cache_rows.append({**mapped, "_score": str(score)})
 
-    matched = [m for sc, m in sorted(scored, key=lambda x: x[0], reverse=True) if sc > 0]
-    if not matched:
-        matched = [m for _, m in scored[:8]]
-    _write_global_cache(cache_key, matched)
-    return matched, made_call
+    scored.sort(key=lambda x: x[0], reverse=True)
+    cache_rows.sort(key=lambda x: int(x["_score"]), reverse=True)
+    if cache_rows:
+        _write_global_cache(cache_key, cache_rows)
+    return scored, made_call
 
 
-def _fetch_jobicy_jobs(query: str) -> tuple[list[dict[str, str]], bool]:
-    cache_key = ("provider_jobicy_feed_v2",)
+def _fetch_jobicy_jobs(query: str) -> tuple[list[tuple[int, dict[str, str]]], bool]:
+    specific, role_tokens, synonyms = _split_query_tokens(query)
+    primary_tag = next((t for t in specific if t not in {"software", "senior", "junior"}), "")
+    feed_params: dict[str, str] = {"count": "50"}
+    if primary_tag:
+        feed_params["tag"] = primary_tag
+
+    cache_key = ("provider_jobicy_v3", primary_tag or "_all")
     cached_all = _read_global_cache(cache_key)
     made_call = False
 
@@ -987,13 +1092,26 @@ def _fetch_jobicy_jobs(query: str) -> tuple[list[dict[str, str]], bool]:
         try:
             r = requests.get(
                 JOBICY_URL,
-                params={"count": "50"},
+                params=feed_params,
                 headers={"User-Agent": "RoleBridge/1.0"},
                 timeout=PUBLIC_FEED_TIMEOUT_SECONDS,
             )
             made_call = True
             if r.ok:
                 raw_jobs = r.json().get("jobs") or []
+            if primary_tag and len(raw_jobs) < 5:
+                r2 = requests.get(
+                    JOBICY_URL,
+                    params={"count": "50"},
+                    headers={"User-Agent": "RoleBridge/1.0"},
+                    timeout=PUBLIC_FEED_TIMEOUT_SECONDS,
+                )
+                made_call = True
+                if r2.ok:
+                    seen_ids = {j.get("id") for j in raw_jobs}
+                    for j in r2.json().get("jobs") or []:
+                        if j.get("id") not in seen_ids:
+                            raw_jobs.append(j)
         except requests.RequestException as exc:
             logger.warning("Upstream error source=jobicy summary=%s", type(exc).__name__)
             return [], made_call
@@ -1024,28 +1142,32 @@ def _fetch_jobicy_jobs(query: str) -> tuple[list[dict[str, str]], bool]:
                     "source": "Jobicy",
                     "apply_link": _safe_http_apply_link(item.get("url")),
                     "_tags": " ".join(str(x) for x in (item.get("jobIndustry") or [])),
+                    "_desc": _strip_html_snippet(
+                        f"{item.get('jobExcerpt') or ''} {item.get('jobDescription') or ''}"
+                    ),
                 }
             )
         _write_global_cache(cache_key, cached_all)
 
-    base_tokens, exp_tokens = _expand_query_tokens(query)
     scored: list[tuple[int, dict[str, str]]] = []
     for item in cached_all:
         clean_item = {k: v for k, v in item.items() if not k.startswith("_")}
         score = _score_fallback_job(
             clean_item["job_title"],
             item.get("_tags", ""),
-            base_tokens,
-            exp_tokens,
+            item.get("_desc", ""),
+            specific,
+            role_tokens,
+            synonyms,
         )
         if score > 0:
             scored.append((score, clean_item))
     scored.sort(key=lambda x: x[0], reverse=True)
-    return [m for _, m in scored], made_call
+    return scored, made_call
 
 
-def _fetch_arbeitnow_jobs(query: str, page: int = 1) -> tuple[list[dict[str, str]], bool]:
-    cache_key = ("provider_arbeitnow_p", page)
+def _fetch_arbeitnow_jobs(query: str, page: int = 1) -> tuple[list[tuple[int, dict[str, str]]], bool]:
+    cache_key = ("provider_arbeitnow_v3", page)
     cached_all = _read_global_cache(cache_key)
     made_call = False
 
@@ -1081,24 +1203,27 @@ def _fetch_arbeitnow_jobs(query: str, page: int = 1) -> tuple[list[dict[str, str
                     "source": "Arbeitnow",
                     "apply_link": _safe_http_apply_link(item.get("url")),
                     "_tags": " ".join(str(x) for x in (item.get("tags") or [])),
+                    "_desc": _strip_html_snippet(item.get("description")),
                 }
             )
         _write_global_cache(cache_key, cached_all)
 
-    base_tokens, exp_tokens = _expand_query_tokens(query)
+    specific, role_tokens, synonyms = _split_query_tokens(query)
     scored: list[tuple[int, dict[str, str]]] = []
     for item in cached_all:
         clean_item = {k: v for k, v in item.items() if not k.startswith("_")}
         score = _score_fallback_job(
             clean_item["job_title"],
             item.get("_tags", ""),
-            base_tokens,
-            exp_tokens,
+            item.get("_desc", ""),
+            specific,
+            role_tokens,
+            synonyms,
         )
         if score > 0:
             scored.append((score, clean_item))
     scored.sort(key=lambda x: x[0], reverse=True)
-    return [m for _, m in scored], made_call
+    return scored, made_call
 
 
 def _fetch_serpapi_jobs(
@@ -1202,22 +1327,24 @@ def _run_fallback_providers(
                 _append_unique_jobs(session.raw_remote_jobs, filtered_rm)
                 _append_unique_jobs(session.remote_jobs, filtered_rm)
 
-    public_batches: list[list[dict[str, str]]] = []
+    scored_batches: list[tuple[int, dict[str, str]]] = []
     if stage == 0:
         remotive_jobs, c1 = _fetch_remotive_jobs(query)
         jobicy_jobs, c2 = _fetch_jobicy_jobs(query)
         arbeit_jobs, c3 = _fetch_arbeitnow_jobs(query, page=1)
         made_call = made_call or c1 or c2 or c3
-        public_batches.extend([remotive_jobs, jobicy_jobs, arbeit_jobs])
+        scored_batches.extend(remotive_jobs)
+        scored_batches.extend(jobicy_jobs)
+        scored_batches.extend(arbeit_jobs)
     else:
         arbeit_jobs, c_more = _fetch_arbeitnow_jobs(query, page=stage + 1)
         made_call = made_call or c_more
-        public_batches.append(arbeit_jobs)
+        scored_batches.extend(arbeit_jobs)
 
+    scored_batches.sort(key=lambda pair: pair[0], reverse=True)
     combined = [
         job
-        for batch in public_batches
-        for job in batch
+        for _, job in scored_batches
         if _matches_emp_types(job, emp_type)
     ]
     if combined:

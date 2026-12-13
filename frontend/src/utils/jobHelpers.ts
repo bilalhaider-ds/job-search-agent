@@ -78,9 +78,10 @@ export function formatCompactSalary(salary: string): { text: string; disclosed: 
   let formatted = trimmed
     .replace(/\b(\d{1,3}(?:,\d{3})+|\d{4,})\b/g, (match) => compactNumberToken(match))
     .replace(/\s*-\s*/g, ' – ')
-    .replace(/\bMONTH\b/i, '/ mo')
-    .replace(/\bYEAR\b/i, '/ yr')
-    .replace(/\bHOUR\b/i, '/ hr')
+    .replace(/\/?\s*\bMONTH\b/i, ' / mo')
+    .replace(/\/?\s*\bYEAR\b/i, ' / yr')
+    .replace(/\/?\s*\bHOUR\b/i, ' / hr')
+    .replace(/\/{2,}/g, '/')
     .replace(/\s+/g, ' ')
     .trim();
 
