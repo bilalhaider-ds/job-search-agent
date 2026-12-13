@@ -12,7 +12,7 @@
 
 **Live Streamlit App:** [https://rolebridge.streamlit.app](https://rolebridge.streamlit.app)
 
-[Features](#-features) • [Quick Start](#-quick-start) • [Architecture](#-architecture) • [Configuration](#-configuration) • [Project Structure](#-project-structure) • [Troubleshooting](#-troubleshooting)
+[Features](#-features) • [Data Sources & APIs](#-data-sources--apis) • [Quick Start](#-quick-start) • [Architecture](#-architecture) • [Configuration](#-configuration) • [Project Structure](#-project-structure) • [Troubleshooting](#-troubleshooting)
 
 </div>
 
@@ -22,9 +22,26 @@
 
 **RoleBridge** helps software engineers, data/AI practitioners, cloud/DevOps engineers, and cybersecurity specialists search live tech openings without repetitive query juggling.
 
-It pairs a deterministic **OpenWebNinja JSearch** search pipeline (Pakistan physical/hybrid + worldwide remote) with an optional **LangChain + OpenRouter** natural-language refinement tool, session-isolated caching, SQLite daily quota enforcement, and a revocable owner passkey bypass.
+It pairs a fast multi-provider job aggregation pipeline (**OpenWebNinja JSearch**, **SkillzDunya Pakistan Jobs**, **Remotive**, **Jobicy**, **Arbeitnow**, plus optional **SearchApi.io** and **SerpApi** Google Jobs) with an **OpenRouter + LangChain** natural-language refinement tool, 30-minute SQLite response caching, burst + daily quota protection, and a revocable owner passkey bypass.
 
 > **Live Deployment:** Open [rolebridge.streamlit.app](https://rolebridge.streamlit.app) to use the hosted Streamlit app directly.
+
+---
+
+## 🔌 Data Sources & APIs
+
+RoleBridge automatically routes searches across primary and free no-key APIs so both **Pakistan physical/hybrid** and **Worldwide remote** listings keep working even if primary quotas hit `429`:
+
+| Platform | Coverage | Mode | API Key / Auth | Purpose in RoleBridge |
+|---|---|---|---|---|
+| **OpenWebNinja JSearch** | Pakistan + Worldwide Remote | Primary | `JSEARCH_API_KEY` | Main Google-for-Jobs aggregator with 5-min cooldown circuit breaker on `429` |
+| **SkillzDunya Jobs API** | Pakistan (Lahore, Karachi, Islamabad, etc.) | Automatic PK Fallback | **Free · No Key Needed** | Physical & hybrid Pakistan listings (`?status=open`, city & IT tech-role relevance filtering, `Load more` pagination) |
+| **Remotive API** | Worldwide Remote | Automatic Remote Fallback | **Free · No Key Needed** | Live curated remote engineering, data, DevOps & security jobs |
+| **Jobicy API** | Worldwide Remote | Automatic Remote Fallback | **Free · No Key Needed** | Tag-filtered remote tech roles with salary & job-type metadata |
+| **Arbeitnow API** | Europe & Global Remote | Automatic Remote Fallback | **Free · No Key Needed** | Remote engineering & tech listings with multi-page `Load more` pagination |
+| **SearchApi.io** (`google_jobs`) | Pakistan + Global Remote | Optional Google Jobs | `SEARCHAPI_KEY` *(optional)* | Optional extra Google Jobs fallback (email/GitHub signup, no phone OTP) |
+| **SerpApi** (`google_jobs`) | Pakistan + Global Remote | Optional Google Jobs | `SERPAPI_KEY` *(optional)* | Optional extra Google Jobs fallback |
+| **OpenRouter API** | Natural-language reasoning | Refine & CLI | `OPENROUTER_API_KEY` | Powers LangChain natural-language refinement & terminal CLI (`filter_current_jobs` fallback handles simple rules locally) |
 
 ---
 
@@ -33,10 +50,11 @@ It pairs a deterministic **OpenWebNinja JSearch** search pipeline (Pakistan phys
 | | Feature | Description |
 |---:|---|---|
 | 🌐 | **Live Streamlit App** | Hosted at [rolebridge.streamlit.app](https://rolebridge.streamlit.app) with two-phase Launchpad, KPI metrics, tabs, and saved bookmarks |
-| 🌍 | **Dual-location strategy** | Searches Pakistan on-site/hybrid listings (`country="pk"`) alongside worldwide remote roles (`country="all"`, `gb`) |
-| ⚡ | **Deterministic fast search** | `POST /api/search` and Streamlit search call JSearch directly with smart recency fallbacks (`today` → `week` → `month`) |
-| 🔎 | **In-session refinements** | Natural-language filtering (`filter_current_jobs`) plus client-side Location Mode and Job Type controls |
-| 🛡️ | **Daily quota & owner bypass** | SQLite-backed `5` searches/day and `15` refinements/day limits with `HMAC` passkey unlock and brute-force lockout |
+| 🌍 | **Dual-location strategy** | Searches Pakistan on-site/hybrid listings (`country="pk"` + SkillzDunya) alongside worldwide remote roles (`country="all"`, Remotive, Jobicy, Arbeitnow) |
+| ⚡ | **Chunked fast search** | Loads `10` JSearch listings per initial bucket (with recency fallback `today` → `week` → `month`) + **Load more** on-demand pagination |
+| 🔄 | **Zero-key resilience** | Automatic fallback to **SkillzDunya** (Pakistan) and **Remotive / Jobicy / Arbeitnow** (Remote) + 30-min SQLite `search_cache` |
+| 🔎 | **In-session refinements** | Hybrid fast local parser + OpenRouter LangChain `filter_current_jobs` tool, plus sidebar Location Mode & Job Type filters |
+| 🛡️ | **Quota, burst & owner bypass** | Per-IP burst guard (`5` writes / `25` reads per `10s`), SQLite `5` searches/day & `15` refinements/day limits, and `HMAC` passkey unlock |
 | 🔒 | **Security & XSS hygiene** | Plain-text rendering only, strict `http://`/`https://` `apply_link` checks, `HttpOnly` owner session cookies, and parameterized SQL |
 | 🖥️ | **Three interfaces** | Run as a **Streamlit app**, a **React + FastAPI** web workspace, or an interactive **CLI** agent |
 
@@ -72,6 +90,18 @@ DAILY_SEARCH_LIMIT=5
 DAILY_REFINE_LIMIT=15
 TRUST_PROXY=false
 COOKIE_SECURE=false
+
+# Free Fallback URLs (no API key needed)
+SKILLZDUNYA_URL=https://skillzdunya.com/api/v1/jobs
+REMOTIVE_URL=https://remotive.com/api/remote-jobs
+JOBICY_URL=https://jobicy.com/api/v2/remote-jobs
+ARBEITNOW_URL=https://www.arbeitnow.com/api/job-board-api
+
+# Optional Google Jobs Fallbacks
+SEARCHAPI_URL=https://www.searchapi.io/api/v1/search
+SEARCHAPI_KEY=
+SERPAPI_URL=https://serpapi.com/search.json
+SERPAPI_KEY=
 ```
 
 > Never commit `.env`, `.env.*`, `.streamlit/secrets.toml`, or `usage_quota.db*` — all are ignored in [`.gitignore`](.gitignore).
@@ -117,21 +147,24 @@ CLI commands: `reset` (clears session history & cache), `exit` / `quit` / `q` (e
 ```mermaid
 flowchart LR
     U[User: Streamlit / React / CLI] --> S{Search or Refine}
-    S -->|Structured Search| J[Deterministic JSearch Pipeline]
-    J --> PK[Pakistan On-site & Hybrid]
-    J --> RM[Worldwide Remote]
-    S -->|Natural-Language Refine| R[LangChain filter_current_jobs Tool]
-    J --> Q[(SQLite usage_quota.db)]
-    R --> Q
-    PK --> D[Deduplicated 9-Field Listings]
+    S -->|Initial Search / Load More| C[(30m SQLite search_cache)]
+    C -->|Cache Miss| J[Primary: OpenWebNinja JSearch]
+    J -->|PK + Remote Results| D[Deduplicated 9-Field Listings]
+    J -->|429 Cooldown / Empty| FB[Free Fallback APIs]
+    FB -->|Pakistan Physical| SD[SkillzDunya + Optional SearchApi / SerpApi]
+    FB -->|Worldwide Remote| RM[Remotive + Jobicy + Arbeitnow]
+    SD --> D
     RM --> D
+    S -->|Natural-Language Refine| R[Local Parser + OpenRouter LangChain]
+    C --> Q[(SQLite usage_quota.db + Burst Limit)]
+    R --> Q
 ```
 
-### Default Search Strategy
+### Default Search & Resilience Strategy
 
-- **Pakistan (`country="pk"`, `remote_only=False`):** Searches physical, on-site, and hybrid roles, automatically falling back from `today` → `week` (if 0 jobs) → `month` (if fewer than 5 jobs).
-- **Remote (`remote_only=True`):** Searches `country="all"` (plus `country="gb"` when results are sparse) with the same recency fallback in Remote-Only mode.
-- **Deduplication & Caps:** Deduplicates by `apply_link` (with title/company/location fallback) and caps each bucket at `60` listings (`24` displayed initially with **Show more**).
+- **Pakistan (`country="pk"`, `remote_only=False`):** Queries physical, on-site, and hybrid roles (`today` → `week` → `month` fallback). If JSearch hits `429` or returns empty, automatically pulls IT/tech listings from **SkillzDunya** (plus optional **SearchApi.io** / **SerpApi**).
+- **Remote (`remote_only=True`):** Searches `country="all"` first and expands via **Load more** (`/api/search/more`) or free public feeds (**Remotive**, **Jobicy**, **Arbeitnow**).
+- **Caching, Deduplication & Caps:** Caches normalized API responses in SQLite `search_cache` for `30` minutes (`1800s`), deduplicates by `apply_link` (with title/company/location fallback), and caps each bucket at `90` listings (`24` displayed initially with **Show more** and **Load more** expansion up to stage `2`).
 
 ---
 
@@ -141,10 +174,19 @@ flowchart LR
 |---|:---:|---|---|
 | `JSEARCH_API_KEY` | Yes | — | Authenticates requests to OpenWebNinja JSearch |
 | `OPENROUTER_API_KEY` | Yes | — | Authenticates OpenRouter requests for refinements / CLI |
+| `SKILLZDUNYA_URL` | No | `https://skillzdunya.com/api/v1/jobs` | Free zero-key Pakistan jobs API endpoint (`https://` only) |
+| `REMOTIVE_URL` | No | `https://remotive.com/api/remote-jobs` | Free zero-key Remotive remote jobs endpoint (`https://` only) |
+| `JOBICY_URL` | No | `https://jobicy.com/api/v2/remote-jobs` | Free zero-key Jobicy remote jobs endpoint (`https://` only) |
+| `ARBEITNOW_URL` | No | `https://www.arbeitnow.com/api/job-board-api` | Free zero-key Arbeitnow remote jobs endpoint (`https://` only) |
+| `SEARCHAPI_URL` | No | `https://www.searchapi.io/api/v1/search` | Optional SearchApi.io Google Jobs endpoint |
+| `SEARCHAPI_KEY` | No | — | Optional SearchApi.io API key (no phone verification required) |
+| `SERPAPI_URL` | No | `https://serpapi.com/search.json` | Optional SerpApi Google Jobs endpoint |
+| `SERPAPI_KEY` | No | — | Optional SerpApi API key |
+| `JSEARCH_COOLDOWN_SECONDS` | No | `300` | Circuit-breaker cooldown in seconds after JSearch `429` |
 | `LLM_MODEL` | No | `nvidia/nemotron-3.5-lightning:free` | Primary OpenRouter model |
 | `LLM_FALLBACK_MODEL` | No | — | Optional fallback OpenRouter model on HTTP `429` |
 | `OWNER_PASSKEY` | No | — | Enables unlimited Owner Unlock (`503` if unset) |
-| `DAILY_SEARCH_LIMIT` | No | `5` | Daily JSearch quota per user (UTC day) |
+| `DAILY_SEARCH_LIMIT` | No | `5` | Daily search quota per user (UTC day) |
 | `DAILY_REFINE_LIMIT` | No | `15` | Daily refinement quota per user (UTC day) |
 | `OWNER_SESSION_DAYS` | No | `30` | FastAPI owner cookie session lifetime in days |
 | `COOKIE_SECURE` | No | `false` | Set `true` in HTTPS production |
@@ -158,7 +200,8 @@ flowchart LR
 ```text
 .
 ├── streamlit_app.py                  # Streamlit Community Cloud entry point
-├── api_server.py                     # Session-isolated FastAPI backend + SQLite quota/auth
+├── streamlit_component/              # Built Vite bundle served inside Streamlit Cloud
+├── api_server.py                     # FastAPI backend + SQLite quota/cache/auth + fallbacks
 ├── search_agent_project.py           # Interactive terminal CLI job search agent
 ├── frontend/                         # React + TypeScript + Tailwind CSS + Framer Motion UI
 │   ├── src/
