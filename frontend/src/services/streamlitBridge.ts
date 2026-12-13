@@ -10,6 +10,7 @@ export interface StreamlitActionResult {
   pakistanJobs?: JobListing[];
   remoteJobs?: JobListing[];
   quota?: QuotaStatus;
+  hasMore?: boolean;
   unlimited?: boolean;
 }
 
@@ -19,6 +20,7 @@ export interface StreamlitHostState {
   datePosted: DatePostedOption;
   pakistanJobs: JobListing[];
   remoteJobs: JobListing[];
+  hasMore?: boolean;
   lastResult?: StreamlitActionResult | null;
 }
 

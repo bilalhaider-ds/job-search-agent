@@ -50,6 +50,7 @@ interface RawSearchResponse {
   remote_jobs: JobListing[];
   meta?: {
     quota?: QuotaStatus;
+    has_more?: boolean;
   };
 }
 
@@ -144,6 +145,7 @@ export async function searchJobsApi(
       pakistanJobs: Array.isArray(res.pakistanJobs) ? res.pakistanJobs : [],
       remoteJobs: Array.isArray(res.remoteJobs) ? res.remoteJobs : [],
       quota: res.quota,
+      hasMore: Boolean(res.hasMore),
     };
   }
 
@@ -173,6 +175,55 @@ export async function searchJobsApi(
     pakistanJobs: Array.isArray(data.pakistan_jobs) ? data.pakistan_jobs : [],
     remoteJobs: Array.isArray(data.remote_jobs) ? data.remote_jobs : [],
     quota: data.meta?.quota,
+    hasMore: Boolean(data.meta?.has_more),
+  };
+}
+
+export async function loadMoreJobsApi(
+  sessionId: string | null,
+  options?: { signal?: AbortSignal }
+): Promise<SearchResultsPayload> {
+  if (isStreamlitEmbedded()) {
+    const res = await dispatchStreamlitAction('load_more');
+    if (options?.signal?.aborted) {
+      throw new DOMException('Aborted', 'AbortError');
+    }
+    if (!res.ok) {
+      throw new ApiRequestError(
+        res.message || 'Unable to load more listings.',
+        statusFromCode(res.code),
+        res.code,
+        res.quota
+      );
+    }
+    return {
+      sessionId: 'streamlit',
+      datePosted: res.datePosted || 'week',
+      pakistanJobs: Array.isArray(res.pakistanJobs) ? res.pakistanJobs : [],
+      remoteJobs: Array.isArray(res.remoteJobs) ? res.remoteJobs : [],
+      hasMore: Boolean(res.hasMore),
+    };
+  }
+
+  const response = await fetch(`${getApiBaseUrl()}/api/search/more`, {
+    method: 'POST',
+    credentials: 'include',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ session_id: sessionId }),
+    signal: options?.signal,
+  });
+
+  if (!response.ok) {
+    throw await parseErrorResponse(response);
+  }
+
+  const data = (await response.json()) as RawSearchResponse;
+  return {
+    sessionId: data.session_id,
+    datePosted: data.date_posted,
+    pakistanJobs: Array.isArray(data.pakistan_jobs) ? data.pakistan_jobs : [],
+    remoteJobs: Array.isArray(data.remote_jobs) ? data.remote_jobs : [],
+    hasMore: Boolean(data.meta?.has_more),
   };
 }
 

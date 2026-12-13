@@ -14,6 +14,7 @@ import { Button } from './components/ui/Button';
 import {
   ApiRequestError,
   fetchQuotaApi,
+  loadMoreJobsApi,
   logoutOwnerApi,
   refineJobsApi,
   resetSessionApi,
@@ -47,7 +48,7 @@ const INITIAL_FILTERS: SearchFilters = {
   city: '',
 };
 
-const PAGE_SIZE = 24;
+const PAGE_SIZE = 10;
 
 function getInitialTheme(): ThemeMode {
   if (typeof window === 'undefined') return 'light';
@@ -92,6 +93,8 @@ export function App() {
   const [hasSearched, setHasSearched] = useState(false);
   const [activeDateWindow, setActiveDateWindow] = useState<DatePostedOption>('week');
   const [isLoading, setIsLoading] = useState(false);
+  const [isLoadingMore, setIsLoadingMore] = useState(false);
+  const [hasMoreFromServer, setHasMoreFromServer] = useState(false);
   const [isRefining, setIsRefining] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [queryError, setQueryError] = useState<string | null>(null);
@@ -146,6 +149,7 @@ export function App() {
       setSessionId(data.sessionId);
       setPakistanJobs(data.pakistanJobs);
       setRemoteJobs(data.remoteJobs);
+      setHasMoreFromServer(Boolean(data.hasMore));
       if (data.quota) {
         setQuota(data.quota);
       }
@@ -204,6 +208,8 @@ export function App() {
   async function handleResetAll() {
     abortControllerRef.current?.abort();
     setIsLoading(false);
+    setIsLoadingMore(false);
+    setHasMoreFromServer(false);
     setIsRefining(false);
     setErrorMessage(null);
     setQueryError(null);
@@ -223,6 +229,25 @@ export function App() {
       setSessionId(nextSid);
     } catch {
       setSessionId(null);
+    }
+  }
+
+  async function handleLoadMoreFromServer() {
+    if (!sessionId || isLoadingMore || !hasMoreFromServer) return;
+    setIsLoadingMore(true);
+    setErrorMessage(null);
+    try {
+      const data = await loadMoreJobsApi(sessionId);
+      setPakistanJobs(data.pakistanJobs);
+      setRemoteJobs(data.remoteJobs);
+      setHasMoreFromServer(Boolean(data.hasMore));
+      setVisibleLimit((prev) => prev + PAGE_SIZE);
+    } catch (err) {
+      setErrorMessage(
+        err instanceof Error ? err.message : 'Unable to load additional listings.'
+      );
+    } finally {
+      setIsLoadingMore(false);
     }
   }
 
@@ -625,14 +650,24 @@ export function App() {
                               </AnimatePresence>
                             </div>
 
-                            {hasMoreJobs && (
-                              <div className="flex justify-center pt-[var(--space-2)]">
-                                <Button
-                                  variant="quiet"
-                                  onClick={() => setVisibleLimit((prev) => prev + PAGE_SIZE)}
-                                >
-                                  Show more ({activeJobs.length - visibleLimit} remaining)
-                                </Button>
+                            {(hasMoreJobs || (hasMoreFromServer && activeTab !== 'saved')) && (
+                              <div className="flex flex-wrap justify-center gap-[var(--space-2)] pt-[var(--space-2)]">
+                                {hasMoreJobs ? (
+                                  <Button
+                                    variant="quiet"
+                                    onClick={() => setVisibleLimit((prev) => prev + PAGE_SIZE)}
+                                  >
+                                    Show more ({activeJobs.length - visibleLimit} remaining)
+                                  </Button>
+                                ) : (
+                                  <Button
+                                    variant="quiet"
+                                    disabled={isLoadingMore}
+                                    onClick={() => void handleLoadMoreFromServer()}
+                                  >
+                                    {isLoadingMore ? 'Loading more...' : 'Load more live jobs'}
+                                  </Button>
+                                )}
                               </div>
                             )}
                           </>

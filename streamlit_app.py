@@ -226,6 +226,21 @@ def _process_component_action(action_msg: dict[str, Any]) -> dict[str, Any]:
     is_owner = bool(st.session_state["rb_is_owner"])
     session: api_server.SessionState = st.session_state["rb_session"]
 
+    try:
+        api_server.check_burst_limit(
+            client_key,
+            "read" if action == "quota" else "write",
+        )
+    except api_server.ApiError as exc:
+        return {
+            "reqId": req_id,
+            "ok": False,
+            "action": action,
+            "code": exc.code,
+            "message": exc.message,
+            "quota": _build_quota_payload(client_key, is_owner),
+        }
+
     if action == "quota":
         return {
             "reqId": req_id,
@@ -343,6 +358,39 @@ def _process_component_action(action_msg: dict[str, Any]) -> dict[str, Any]:
             "datePosted": session.last_date_posted,
             "pakistanJobs": session.pakistan_jobs,
             "remoteJobs": session.remote_jobs,
+            "hasMore": session.expansion_stage < api_server.MAX_EXPANSION_STAGE,
+            "quota": _build_quota_payload(client_key, is_owner),
+        }
+
+    if action == "load_more":
+        if not session.last_query:
+            return {
+                "reqId": req_id,
+                "ok": False,
+                "action": "load_more",
+                "code": "NO_ACTIVE_SEARCH",
+                "message": "Run a job search before loading more listings.",
+                "quota": _build_quota_payload(client_key, is_owner),
+            }
+        api_server.execute_session_load_more(session)
+        if session.last_upstream_error and session.expansion_stage == 0:
+            status_code, err_code, message = session.last_upstream_error
+            return {
+                "reqId": req_id,
+                "ok": False,
+                "action": "load_more",
+                "code": err_code or ("JSEARCH_RATE_LIMITED" if status_code == 429 else "UPSTREAM_ERROR"),
+                "message": message,
+                "quota": _build_quota_payload(client_key, is_owner),
+            }
+        return {
+            "reqId": req_id,
+            "ok": True,
+            "action": "load_more",
+            "datePosted": session.last_date_posted,
+            "pakistanJobs": session.pakistan_jobs,
+            "remoteJobs": session.remote_jobs,
+            "hasMore": session.expansion_stage < api_server.MAX_EXPANSION_STAGE,
             "quota": _build_quota_payload(client_key, is_owner),
         }
 
@@ -447,6 +495,7 @@ def main() -> None:
         "datePosted": session.last_date_posted,
         "pakistanJobs": session.pakistan_jobs,
         "remoteJobs": session.remote_jobs,
+        "hasMore": session.expansion_stage < api_server.MAX_EXPANSION_STAGE,
         "lastResult": st.session_state["rb_last_result"],
     }
 

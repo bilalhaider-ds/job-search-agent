@@ -40,6 +40,7 @@ export interface SearchResultsPayload {
   pakistanJobs: JobListing[];
   remoteJobs: JobListing[];
   quota?: QuotaStatus;
+  hasMore?: boolean;
 }
 
 export interface ApiErrorBody {

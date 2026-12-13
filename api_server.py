@@ -9,6 +9,7 @@ import sqlite3
 import threading
 import time
 import uuid
+from collections import OrderedDict, deque
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -31,7 +32,13 @@ logger = logging.getLogger("rolebridge.api")
 
 MAX_JOBS_PER_BUCKET = 90
 GLOBAL_SEARCH_CACHE_TTL_SECONDS = 1800
-JSEARCH_RESULTS_PER_CALL = 20
+JSEARCH_RESULTS_PER_CALL = 10
+MAX_CACHE_ROWS = 400
+MAX_EXPANSION_STAGE = 2
+BURST_WINDOW_SECONDS = 10.0
+BURST_READ_LIMIT = 25
+BURST_WRITE_LIMIT = 5
+MAX_BURST_TRACKED_CLIENTS = 2000
 MAX_IN_MEMORY_SESSIONS = 500
 SESSION_TTL_SECONDS = 3600
 LLM_RETRY_BACKOFF_SECONDS = 1.5
@@ -113,6 +120,13 @@ class SessionState:
     pakistan_jobs: list[dict[str, str]] = field(default_factory=list)
     remote_jobs: list[dict[str, str]] = field(default_factory=list)
     last_date_posted: str = "week"
+    last_query: str = ""
+    last_city: str = ""
+    last_job_types: list[JobTypeLiteral] = field(default_factory=list)
+    last_location_mode: LocationModeLiteral = "dual"
+    effective_pk_date: DatePostedLiteral = "week"
+    effective_remote_date: DatePostedLiteral = "week"
+    expansion_stage: int = 0
     last_upstream_error: tuple[int, str, str] | None = None
     last_accessed: float = field(default_factory=time.monotonic)
     lock: threading.Lock = field(default_factory=threading.Lock)
@@ -122,6 +136,57 @@ class SessionState:
 _sessions_lock = threading.Lock()
 _sessions: dict[str, SessionState] = {}
 _quota_db_lock = threading.Lock()
+_initialized_db_paths: set[str] = set()
+_burst_lock = threading.Lock()
+_burst_buckets: OrderedDict[tuple[str, str], deque[float]] = OrderedDict()
+_jsearch_circuit_lock = threading.Lock()
+_server_jsearch_calls: deque[float] = deque()
+_SERVER_JSEARCH_10MIN_LIMIT = _parse_positive_int_env("SERVER_JSEARCH_10MIN_LIMIT", 60)
+
+
+def check_burst_limit(client_key: str, bucket: Literal["read", "write"] = "read") -> None:
+    """Reject rapid flood loops in RAM before opening SQLite or calling external APIs."""
+    now = time.monotonic()
+    cutoff = now - BURST_WINDOW_SECONDS
+    limit = BURST_READ_LIMIT if bucket == "read" else BURST_WRITE_LIMIT
+    key = (client_key, bucket)
+
+    with _burst_lock:
+        dq = _burst_buckets.get(key)
+        if dq is None:
+            dq = deque()
+            _burst_buckets[key] = dq
+        else:
+            _burst_buckets.move_to_end(key)
+
+        while dq and dq[0] <= cutoff:
+            dq.popleft()
+
+        if len(dq) >= limit:
+            retry_after = max(1, int(BURST_WINDOW_SECONDS - (now - dq[0])) + 1)
+            raise ApiError(
+                429,
+                "BURST_RATE_LIMITED",
+                "Too many rapid requests. Please slow down and try again in a few seconds.",
+                headers={"Retry-After": str(retry_after)},
+            )
+
+        dq.append(now)
+        while len(_burst_buckets) > MAX_BURST_TRACKED_CLIENTS:
+            _burst_buckets.popitem(last=False)
+
+
+def _check_and_record_jsearch_circuit() -> bool:
+    """Enforce a server-wide 10-minute JSearch external call ceiling."""
+    now = time.monotonic()
+    cutoff = now - 600.0
+    with _jsearch_circuit_lock:
+        while _server_jsearch_calls and _server_jsearch_calls[0] <= cutoff:
+            _server_jsearch_calls.popleft()
+        if len(_server_jsearch_calls) >= _SERVER_JSEARCH_10MIN_LIMIT:
+            return False
+        _server_jsearch_calls.append(now)
+        return True
 
 
 def _connect_quota_db(db_path: Path = QUOTA_DB_PATH) -> sqlite3.Connection:
@@ -131,6 +196,9 @@ def _connect_quota_db(db_path: Path = QUOTA_DB_PATH) -> sqlite3.Connection:
 
 
 def _init_quota_db(db_path: Path = QUOTA_DB_PATH) -> None:
+    resolved = str(db_path.resolve())
+    if resolved in _initialized_db_paths and db_path.exists():
+        return
     db_path.parent.mkdir(parents=True, exist_ok=True)
     with _connect_quota_db(db_path) as conn:
         conn.execute("PRAGMA journal_mode = WAL")
@@ -174,6 +242,7 @@ def _init_quota_db(db_path: Path = QUOTA_DB_PATH) -> None:
             """
         )
         conn.commit()
+    _initialized_db_paths.add(resolved)
 
 
 def _serialize_cache_key(cache_key: tuple[Any, ...]) -> str:
@@ -226,6 +295,17 @@ def _write_global_cache(
                 (hashed, payload, expires_at),
             )
             conn.execute("DELETE FROM search_cache WHERE expires_at <= ?", (time.time(),))
+            conn.execute(
+                """
+                DELETE FROM search_cache
+                WHERE cache_key IN (
+                    SELECT cache_key FROM search_cache
+                    ORDER BY expires_at DESC
+                    LIMIT -1 OFFSET ?
+                )
+                """,
+                (MAX_CACHE_ROWS,),
+            )
             conn.commit()
 
 
@@ -531,10 +611,11 @@ def _fetch_jsearch_for_session(
     remote_only: bool = False,
     employment_type: JobTypeLiteral | None = None,
     date_posted: DatePostedLiteral = "week",
-    num_results: int = base_agent.MAX_NUM_RESULTS,
+    num_results: int = JSEARCH_RESULTS_PER_CALL,
+    page: int = 1,
 ) -> tuple[list[dict[str, str]], bool]:
     """
-    Execute one JSearch query using session-isolated cache, budget, and deduplication.
+    Execute one JSearch query using session-isolated cache, global cache, budget, and deduplication.
     Returns (cleaned_jobs, made_successful_external_call).
     """
     if session.turn_call_count >= base_agent.MAX_CALLS_PER_TURN:
@@ -542,6 +623,7 @@ def _fetch_jsearch_for_session(
 
     clamped_results = max(1, min(num_results, base_agent.MAX_NUM_RESULTS))
     num_pages = max(1, min(3, (clamped_results + 9) // 10))
+    clamped_page = max(1, min(page, 5))
     search_query = query.strip()
 
     if remote_only and "remote" not in search_query.lower():
@@ -560,6 +642,7 @@ def _fetch_jsearch_for_session(
         employment_type,
         date_posted,
         clamped_results,
+        clamped_page,
     )
     is_pakistan_bucket = norm_country == "pk" and not remote_only
 
@@ -593,11 +676,20 @@ def _fetch_jsearch_for_session(
             return [], False
         session.turn_call_count += 1
 
+    if not _check_and_record_jsearch_circuit():
+        with session.data_lock:
+            session.last_upstream_error = (
+                429,
+                "SERVER_BUDGET_REACHED",
+                "High server demand right now. Please retry in a couple of minutes.",
+            )
+        return [], False
+
     headers = {"X-Api-Key": base_agent.JSEARCH_API_KEY}
     params: dict[str, str] = {
         "query": search_query,
         "date_posted": date_posted,
-        "page": "1",
+        "page": str(clamped_page),
         "num_pages": str(num_pages),
         "language": "en",
     }
@@ -697,7 +789,8 @@ def execute_session_search(
     location_mode: LocationModeLiteral = "dual",
 ) -> bool:
     """
-    Run paced sequential JSearch fan-out so OpenWebNinja RPS limits are respected across users.
+    Fast first-chunk search (10 jobs PK + 10 jobs Remote) so initial results load in ~3-6s.
+    Deeper pages/regions load on demand via `execute_session_load_more`.
     Returns True if any external JSearch call was executed.
     """
     with session.data_lock:
@@ -708,14 +801,21 @@ def execute_session_search(
         session.pakistan_jobs = []
         session.remote_jobs = []
         session.last_date_posted = date_posted
+        session.last_query = query
+        session.last_city = (city or "").strip()
+        session.last_job_types = list(job_types or [])
+        session.last_location_mode = location_mode
+        session.effective_pk_date = date_posted
+        session.effective_remote_date = date_posted
+        session.expansion_stage = 0
 
-    city_part = city.strip() if city else ""
-    pk_query = f"{query} {city_part}".strip() if city_part else query
-    types_list = job_types or []
-    emp_type: JobTypeLiteral | None = types_list[0] if len(types_list) == 1 else None
+    pk_query = f"{query} {session.last_city}".strip() if session.last_city else query
+    emp_type: JobTypeLiteral | None = (
+        session.last_job_types[0] if len(session.last_job_types) == 1 else None
+    )
     made_external_call = False
 
-    def _run(q: str, c: str | None, remote: bool, dp: DatePostedLiteral) -> bool:
+    def _run(q: str, c: str | None, remote: bool, dp: DatePostedLiteral, pg: int = 1) -> bool:
         nonlocal made_external_call
         with session.data_lock:
             if session.last_upstream_error or session.turn_call_count >= base_agent.MAX_CALLS_PER_TURN:
@@ -728,34 +828,81 @@ def execute_session_search(
             employment_type=emp_type,
             date_posted=dp,
             num_results=JSEARCH_RESULTS_PER_CALL,
+            page=pg,
         )
         if called:
             made_external_call = True
         return session.last_upstream_error is None
 
     if location_mode == "dual":
-        if _run(pk_query, "pk", False, date_posted):
+        if _run(pk_query, "pk", False, date_posted, 1):
             if date_posted == "today" and len(session.pakistan_jobs) == 0:
-                _run(pk_query, "pk", False, "week")
-            elif date_posted in {"today", "week"} and len(session.pakistan_jobs) < 5:
-                _run(pk_query, "pk", False, "month")
+                session.effective_pk_date = "week"
+                _run(pk_query, "pk", False, "week", 1)
+            elif date_posted in {"today", "week"} and len(session.pakistan_jobs) < 3:
+                session.effective_pk_date = "month"
+                _run(pk_query, "pk", False, "month", 1)
 
-    remote_date: DatePostedLiteral = date_posted
-    if not session.last_upstream_error and _run(query, "all", True, remote_date):
-        if date_posted == "today" and len(session.remote_jobs) < 5:
-            remote_date = "week"
-            _run(query, "all", True, remote_date)
-        elif date_posted in {"today", "week"} and len(session.remote_jobs) < 8:
-            remote_date = "month"
-            _run(query, "all", True, remote_date)
+    if not session.last_upstream_error and _run(query, "all", True, date_posted, 1):
+        if date_posted == "today" and len(session.remote_jobs) < 3:
+            session.effective_remote_date = "week"
+            _run(query, "all", True, "week", 1)
+        elif date_posted in {"today", "week"} and len(session.remote_jobs) < 5:
+            session.effective_remote_date = "month"
+            _run(query, "all", True, "month", 1)
 
-    remote_target = 12 if location_mode == "dual" else 20
-    extra_regions = ("us", "gb") if location_mode == "dual" else ("us", "gb", "ca")
-    for region in extra_regions:
-        if len(session.remote_jobs) >= remote_target or session.last_upstream_error:
-            break
-        _run(query, region, True, remote_date)
+    return made_external_call
 
+
+def execute_session_load_more(session: SessionState) -> bool:
+    """
+    Fetch the next small chunk (page 2/3 or additional remote region) on demand when scrolling/expanding.
+    Returns True if at least one external JSearch call was executed.
+    """
+    if not session.last_query or session.expansion_stage >= MAX_EXPANSION_STAGE:
+        return False
+
+    session.last_upstream_error = None
+    query = session.last_query
+    pk_query = f"{query} {session.last_city}".strip() if session.last_city else query
+    emp_type: JobTypeLiteral | None = (
+        session.last_job_types[0] if len(session.last_job_types) == 1 else None
+    )
+    made_external_call = False
+
+    def _run(q: str, c: str | None, remote: bool, dp: DatePostedLiteral, pg: int) -> None:
+        nonlocal made_external_call
+        if session.last_upstream_error or session.turn_call_count >= base_agent.MAX_CALLS_PER_TURN:
+            return
+        _, called = _fetch_jsearch_for_session(
+            session,
+            query=q,
+            country=c,
+            remote_only=remote,
+            employment_type=emp_type,
+            date_posted=dp,
+            num_results=JSEARCH_RESULTS_PER_CALL,
+            page=pg,
+        )
+        if called:
+            made_external_call = True
+
+    next_stage = session.expansion_stage + 1
+    if next_stage == 1:
+        if session.last_location_mode == "dual":
+            _run(pk_query, "pk", False, session.effective_pk_date, 2)
+        _run(query, "all", True, session.effective_remote_date, 2)
+        if len(session.remote_jobs) < 20:
+            _run(query, "us", True, session.effective_remote_date, 1)
+    elif next_stage == 2:
+        if session.last_location_mode == "dual":
+            _run(pk_query, "pk", False, session.effective_pk_date, 3)
+        _run(query, "gb", True, session.effective_remote_date, 1)
+        if len(session.remote_jobs) < 30:
+            _run(query, "ca", True, session.effective_remote_date, 1)
+
+    if not session.last_upstream_error:
+        session.expansion_stage = next_stage
     return made_external_call
 
 
@@ -1249,10 +1396,12 @@ def health_check() -> dict[str, str]:
 
 @app.get("/api/quota")
 def quota_endpoint(request: Request) -> JSONResponse:
+    client_key = _get_client_key(request)
+    check_burst_limit(client_key, "read")
+
     if is_valid_owner(request):
         return JSONResponse(status_code=200, content=_owner_quota_payload())
 
-    client_key = _get_client_key(request)
     usage_date, resets_at, _ = _utc_day_window()
     search_used, _ = _read_usage_counts(client_key, usage_date)
     quota = _build_quota_payload(DAILY_SEARCH_LIMIT, search_used, resets_at)
@@ -1265,6 +1414,9 @@ def quota_endpoint(request: Request) -> JSONResponse:
 
 @app.post("/api/owner/unlock")
 def owner_unlock_endpoint(payload: UnlockRequest, request: Request) -> JSONResponse:
+    client_key = _get_client_key(request)
+    check_burst_limit(client_key, "write")
+
     if not OWNER_PASSKEY:
         raise ApiError(
             503,
@@ -1385,8 +1537,9 @@ def owner_logout_endpoint(request: Request) -> JSONResponse:
 
 @app.post("/api/search")
 def search_endpoint(payload: SearchRequest, request: Request) -> JSONResponse:
-    owner = is_valid_owner(request)
     client_key = _get_client_key(request)
+    check_burst_limit(client_key, "write")
+    owner = is_valid_owner(request)
     usage_date, resets_at, retry_after = _utc_day_window()
     search_used = 0
 
@@ -1444,7 +1597,10 @@ def search_endpoint(payload: SearchRequest, request: Request) -> JSONResponse:
                 "pakistan_jobs": session.pakistan_jobs,
                 "remote_jobs": session.remote_jobs,
                 "summary": summary,
-                "meta": {"quota": quota_payload},
+                "meta": {
+                    "quota": quota_payload,
+                    "has_more": session.expansion_stage < MAX_EXPANSION_STAGE,
+                },
             },
             headers=(
                 None
@@ -1454,8 +1610,43 @@ def search_endpoint(payload: SearchRequest, request: Request) -> JSONResponse:
         )
 
 
+@app.post("/api/search/more")
+def search_more_endpoint(payload: ResetRequest, request: Request) -> JSONResponse:
+    client_key = _get_client_key(request)
+    check_burst_limit(client_key, "write")
+    sid = (payload.session_id or "").strip()
+    session = _get_existing_session(sid)
+
+    with session.lock:
+        if not session.last_query:
+            raise ApiError(
+                400,
+                "NO_ACTIVE_SEARCH",
+                "Run a job search before loading more listings.",
+            )
+        execute_session_load_more(session)
+        if session.last_upstream_error and session.expansion_stage == 0:
+            status_code, code, message = session.last_upstream_error
+            raise ApiError(status_code, code, message)
+
+        return JSONResponse(
+            status_code=200,
+            content={
+                "session_id": session.session_id,
+                "date_posted": session.last_date_posted,
+                "pakistan_jobs": session.pakistan_jobs,
+                "remote_jobs": session.remote_jobs,
+                "meta": {
+                    "has_more": session.expansion_stage < MAX_EXPANSION_STAGE,
+                },
+            },
+        )
+
+
 @app.post("/api/refine")
 def refine_endpoint(payload: RefineRequest, request: Request) -> dict:
+    client_key = _get_client_key(request)
+    check_burst_limit(client_key, "write")
     session = _get_existing_session(payload.session_id)
 
     with session.lock:
