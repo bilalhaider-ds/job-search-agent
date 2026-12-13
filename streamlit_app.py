@@ -195,8 +195,63 @@ def _format_compact_salary(raw: str) -> tuple[str, bool]:
     return formatted, True
 
 
+def _html_block(markup: str) -> str:
+    return re.sub(r">\s+<", "><", re.sub(r"\s+", " ", markup)).strip()
+
+
+def _svg_data_uri(svg: str) -> str:
+    from urllib.parse import quote
+
+    return f"url(\"data:image/svg+xml,{quote(svg, safe='')}\")"
+
+
 def _inject_theme_css(theme: str) -> None:
     t = DARK_TOKENS if theme == "dark" else LIGHT_TOKENS
+
+    briefcase_svg = (
+        f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" '
+        f'stroke="{t["accent_text"]}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">'
+        f'<path d="M16 20V4a2 2 0 0 0-2-2h-4a2 2 0 0 0-2 2v16"/>'
+        f'<rect width="20" height="14" x="2" y="6" rx="2"/>'
+        f'</svg>'
+    )
+    if theme == "dark":
+        theme_svg = (
+            f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" '
+            f'stroke="{t["text_primary"]}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">'
+            f'<circle cx="12" cy="12" r="4"/>'
+            f'<path d="M12 2v2"/><path d="M12 20v2"/><path d="m4.93 4.93 1.41 1.41"/>'
+            f'<path d="m17.66 17.66 1.41 1.41"/><path d="M2 12h2"/><path d="M20 12h2"/>'
+            f'<path d="m6.34 17.66-1.41 1.41"/><path d="m19.07 4.93-1.41 1.41"/>'
+            f'</svg>'
+        )
+    else:
+        theme_svg = (
+            f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" '
+            f'stroke="{t["text_primary"]}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">'
+            f'<path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/>'
+            f'</svg>'
+        )
+    reset_svg = (
+        f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" '
+        f'stroke="{t["text_primary"]}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">'
+        f'<path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/>'
+        f'<path d="M3 3v5h5"/>'
+        f'</svg>'
+    )
+    lock_svg = (
+        f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" '
+        f'stroke="{t["text_muted"]}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">'
+        f'<rect width="18" height="11" x="3" y="11" rx="2" ry="2"/>'
+        f'<path d="M7 11V7a5 5 0 0 1 10 0v4"/>'
+        f'</svg>'
+    )
+
+    briefcase_uri = _svg_data_uri(briefcase_svg)
+    theme_uri = _svg_data_uri(theme_svg)
+    reset_uri = _svg_data_uri(reset_svg)
+    lock_uri = _svg_data_uri(lock_svg)
+
     css = f"""
     <style>
       :root {{
@@ -223,7 +278,7 @@ def _inject_theme_css(theme: str) -> None:
         --rb-shadow-elev: {t['shadow_elevated']};
       }}
 
-      /* Hide Streamlit chrome clutter while keeping app responsive */
+      /* Hide Streamlit chrome clutter while keeping layout responsive */
       #MainMenu, footer, [data-testid="stToolbar"], [data-testid="stDecoration"],
       [data-testid="collapsedControl"] {{
         display: none !important;
@@ -245,15 +300,205 @@ def _inject_theme_css(theme: str) -> None:
 
       .block-container {{
         max-width: 1240px !important;
-        padding-top: 1.25rem !important;
-        padding-bottom: 2.5rem !important;
+        padding-top: 0.9rem !important;
+        padding-bottom: 2.25rem !important;
         padding-left: 1.5rem !important;
         padding-right: 1.5rem !important;
       }}
 
-      /* Global typography & widget styling */
-      .stApp p, .stApp span, .stApp label, .stApp h1, .stApp h2, .stApp h3 {{
+      /* Consistent dark/light popover menus & dialogs */
+      div[data-baseweb="popover"],
+      ul[data-baseweb="menu"],
+      div[role="listbox"] {{
+        background-color: var(--rb-card) !important;
+        border: 1px solid var(--rb-border) !important;
+        color: var(--rb-text) !important;
+      }}
+      li[data-baseweb="menu-item"],
+      li[role="option"] {{
+        color: var(--rb-text) !important;
+        background-color: var(--rb-card) !important;
+      }}
+      li[data-baseweb="menu-item"]:hover,
+      li[role="option"]:hover {{
+        background-color: var(--rb-subtle) !important;
+      }}
+      div[role="dialog"] {{
+        background-color: var(--rb-card) !important;
+        border: 1px solid var(--rb-border) !important;
+        color: var(--rb-text) !important;
+        border-radius: 22px !important;
+      }}
+      div[role="dialog"] p, div[role="dialog"] label, div[role="dialog"] h2 {{
+        color: var(--rb-text) !important;
+      }}
+
+      /* Global typography defaults (overridden explicitly per class below) */
+      .stApp h1, .stApp h2, .stApp h3, .stApp label, .stApp p, .stApp span {{
         color: var(--rb-text);
+      }}
+
+      /* Top Header Card Bar */
+      .st-key-rb_header {{
+        background-color: var(--rb-card) !important;
+        border: 1px solid var(--rb-border) !important;
+        border-radius: 18px !important;
+        padding: 10px 18px !important;
+        box-shadow: var(--rb-shadow) !important;
+        margin-bottom: 18px !important;
+      }}
+      .st-key-rb_header [data-testid="stElementContainer"],
+      .st-key-rb_search_card [data-testid="stElementContainer"],
+      .st-key-rb_popular_roles [data-testid="stElementContainer"],
+      .st-key-rb_filters_head [data-testid="stElementContainer"] {{
+        margin-bottom: 0 !important;
+      }}
+
+      /* Brand Home Button with crisp circular briefcase icon */
+      .st-key-nav_home_btn button {{
+        display: inline-flex !important;
+        align-items: center !important;
+        gap: 10px !important;
+        background: transparent !important;
+        border: none !important;
+        padding: 2px 4px 2px 0 !important;
+        min-height: 36px !important;
+        box-shadow: none !important;
+      }}
+      .st-key-nav_home_btn button::before {{
+        content: "";
+        display: inline-block;
+        width: 34px;
+        height: 34px;
+        flex-shrink: 0;
+        border-radius: 9999px;
+        background-color: var(--rb-accent);
+        background-image: {briefcase_uri};
+        background-repeat: no-repeat;
+        background-position: center;
+        background-size: 16px 16px;
+      }}
+      .st-key-nav_home_btn button p {{
+        font-size: 1.0625rem !important;
+        font-weight: 700 !important;
+        letter-spacing: -0.015em !important;
+        color: var(--rb-text) !important;
+        margin: 0 !important;
+      }}
+      .rb-nav-slogan {{
+        display: inline-block;
+        border-left: 1px solid var(--rb-border);
+        padding-left: 12px;
+        font-size: 0.75rem !important;
+        color: var(--rb-muted) !important;
+        white-space: nowrap;
+      }}
+      @media (max-width: 960px) {{
+        .rb-nav-slogan {{
+          display: none !important;
+        }}
+      }}
+
+      /* Circular Theme Toggle & Sleek Reset Header Buttons */
+      .st-key-theme_toggle_btn button {{
+        width: 38px !important;
+        min-width: 38px !important;
+        height: 38px !important;
+        min-height: 38px !important;
+        padding: 0 !important;
+        border-radius: 9999px !important;
+        border: 1px solid var(--rb-border) !important;
+        background-color: var(--rb-card) !important;
+        display: inline-flex !important;
+        align-items: center !important;
+        justify-content: center !important;
+      }}
+      .st-key-theme_toggle_btn button::before {{
+        content: "";
+        width: 16px;
+        height: 16px;
+        display: inline-block;
+        background-image: {theme_uri};
+        background-repeat: no-repeat;
+        background-position: center;
+        background-size: 16px 16px;
+      }}
+      .st-key-theme_toggle_btn button p {{
+        display: none !important;
+      }}
+
+      .st-key-header_reset_btn button {{
+        height: 38px !important;
+        min-height: 38px !important;
+        padding: 0 14px !important;
+        border-radius: 9999px !important;
+        display: inline-flex !important;
+        align-items: center !important;
+        gap: 6px !important;
+      }}
+      .st-key-header_reset_btn button::before {{
+        content: "";
+        width: 14px;
+        height: 14px;
+        flex-shrink: 0;
+        background-image: {reset_uri};
+        background-repeat: no-repeat;
+        background-position: center;
+        background-size: 14px 14px;
+      }}
+      .st-key-header_reset_btn button p {{
+        font-size: 0.8125rem !important;
+        margin: 0 !important;
+      }}
+
+      /* True Pill Segmented Controls (Header Tabs & Rail Location Mode) */
+      div[data-testid="stSegmentedControl"] [data-baseweb="button-group"] {{
+        background-color: var(--rb-subtle) !important;
+        border: 1px solid var(--rb-border) !important;
+        border-radius: 9999px !important;
+        padding: 3px !important;
+        gap: 2px !important;
+      }}
+      div[data-testid="stSegmentedControl"] button {{
+        border-radius: 9999px !important;
+        border: none !important;
+        background: transparent !important;
+        color: var(--rb-muted) !important;
+        padding: 5px 14px !important;
+        min-height: 30px !important;
+      }}
+      div[data-testid="stSegmentedControl"] button p {{
+        font-size: 0.8125rem !important;
+        font-weight: 500 !important;
+        color: inherit !important;
+        margin: 0 !important;
+      }}
+      div[data-testid="stSegmentedControl"] button[aria-checked="true"] {{
+        background-color: var(--rb-accent) !important;
+        color: var(--rb-accent-text) !important;
+        box-shadow: var(--rb-shadow) !important;
+      }}
+      div[data-testid="stSegmentedControl"] button[aria-checked="true"] p {{
+        color: var(--rb-accent-text) !important;
+        font-weight: 600 !important;
+      }}
+
+      /* Job Type Pills in Left Rail */
+      div[data-testid="stPills"] button {{
+        border-radius: 9999px !important;
+        border: 1px solid var(--rb-border) !important;
+        background-color: var(--rb-subtle) !important;
+        color: var(--rb-text) !important;
+      }}
+      div[data-testid="stPills"] button[aria-pressed="true"],
+      div[data-testid="stPills"] button[aria-checked="true"] {{
+        background-color: var(--rb-accent) !important;
+        border-color: var(--rb-accent) !important;
+        color: var(--rb-accent-text) !important;
+      }}
+      div[data-testid="stPills"] button[aria-pressed="true"] p,
+      div[data-testid="stPills"] button[aria-checked="true"] p {{
+        color: var(--rb-accent-text) !important;
       }}
 
       /* Elevated Bento Containers */
@@ -263,10 +508,28 @@ def _inject_theme_css(theme: str) -> None:
         border-radius: 22px !important;
         box-shadow: var(--rb-shadow) !important;
       }}
+      .st-key-rb_search_card {{
+        background-color: var(--rb-card) !important;
+        border: 1px solid var(--rb-border) !important;
+        border-radius: 20px !important;
+        padding: 10px 14px !important;
+        box-shadow: var(--rb-shadow) !important;
+      }}
+      .st-key-rb_launchpad_wrap {{
+        max-width: 880px !important;
+        margin-left: auto !important;
+        margin-right: auto !important;
+      }}
 
-      /* Inputs & Selectboxes */
+      /* Inputs & Selectboxes normalized height & colors */
       div[data-baseweb="input"] > div,
-      div[data-baseweb="select"] > div,
+      div[data-baseweb="select"] > div {{
+        min-height: 42px !important;
+        background-color: var(--rb-card) !important;
+        border-color: var(--rb-border) !important;
+        border-radius: 10px !important;
+        color: var(--rb-text) !important;
+      }}
       div[data-baseweb="textarea"] > div {{
         background-color: var(--rb-card) !important;
         border-color: var(--rb-border) !important;
@@ -275,6 +538,11 @@ def _inject_theme_css(theme: str) -> None:
       }}
       div[data-baseweb="input"] input,
       div[data-baseweb="textarea"] textarea {{
+        font-size: 0.875rem !important;
+        color: var(--rb-text) !important;
+      }}
+      div[data-baseweb="select"] span {{
+        font-size: 0.875rem !important;
         color: var(--rb-text) !important;
       }}
       div[data-baseweb="input"] input::placeholder,
@@ -292,9 +560,12 @@ def _inject_theme_css(theme: str) -> None:
         background-color: var(--rb-accent) !important;
         color: var(--rb-accent-text) !important;
         border: 1px solid transparent !important;
+        min-height: 42px !important;
       }}
       .stButton > button[kind="primary"] p {{
         color: var(--rb-accent-text) !important;
+        font-size: 0.875rem !important;
+        font-weight: 600 !important;
       }}
       .stButton > button[kind="primary"]:hover {{
         background-color: var(--rb-accent-hover) !important;
@@ -304,101 +575,84 @@ def _inject_theme_css(theme: str) -> None:
         color: var(--rb-text) !important;
         border: 1px solid var(--rb-border) !important;
       }}
+      .stButton > button[kind="secondary"] p {{
+        color: var(--rb-text) !important;
+        font-size: 0.8125rem !important;
+      }}
       .stButton > button[kind="secondary"]:hover {{
         border-color: var(--rb-border-strong) !important;
         background-color: var(--rb-subtle) !important;
       }}
-      .stButton > button[kind="tertiary"] {{
-        background: transparent !important;
-        border: none !important;
-        padding-left: 0 !important;
-        padding-right: 0 !important;
-        font-weight: 700 !important;
-        font-size: 1.0625rem !important;
+      .st-key-rb_popular_roles .stButton > button {{
+        min-height: 32px !important;
+        padding: 4px 14px !important;
+        box-shadow: var(--rb-shadow) !important;
+      }}
+      .st-key-rb_popular_roles .stButton > button p {{
+        font-size: 0.78rem !important;
       }}
 
-      /* Segmented control pill styling */
-      div[data-testid="stSegmentedControl"] {{
-        background-color: var(--rb-subtle) !important;
-        border: 1px solid var(--rb-border) !important;
-        border-radius: 9999px !important;
-        padding: 3px !important;
+      /* Launchpad Hero Typography (high specificity to beat .stMarkdown p defaults) */
+      .stApp .rb-launchpad-hero {{
+        max-width: 760px;
+        margin: 2.25rem auto 1.35rem auto;
+        text-align: center;
       }}
-      div[data-testid="stSegmentedControl"] button {{
-        border-radius: 9999px !important;
+      .stApp .rb-eyebrow {{
+        font-size: 0.75rem !important;
+        font-weight: 600 !important;
+        letter-spacing: 0.08em !important;
+        text-transform: uppercase !important;
         color: var(--rb-muted) !important;
-        font-size: 0.875rem !important;
+        margin: 0 0 0.55rem 0 !important;
       }}
-      div[data-testid="stSegmentedControl"] button[aria-checked="true"] {{
-        background-color: var(--rb-accent) !important;
-        color: var(--rb-accent-text) !important;
+      .stApp .rb-display-title {{
+        font-size: clamp(1.75rem, 2.85vw, 2.25rem) !important;
+        font-weight: 700 !important;
+        line-height: 1.18 !important;
+        letter-spacing: -0.025em !important;
+        color: var(--rb-text) !important;
+        margin: 0 0 0.65rem 0 !important;
       }}
-      div[data-testid="stSegmentedControl"] button[aria-checked="true"] p {{
-        color: var(--rb-accent-text) !important;
+      .stApp .rb-subtitle {{
+        font-size: 0.9rem !important;
+        line-height: 1.5 !important;
+        color: var(--rb-muted) !important;
+        margin: 0 !important;
       }}
-
-      /* RoleBridge custom structural classes */
-      .rb-topbar {{
-        background: var(--rb-card);
-        border: 1px solid var(--rb-border);
-        border-radius: 18px;
-        padding: 12px 20px;
-        box-shadow: var(--rb-shadow);
-        margin-bottom: 18px;
+      .stApp .rb-quota-line {{
+        font-size: 0.78rem !important;
+        font-variant-numeric: tabular-nums !important;
+        color: var(--rb-muted) !important;
+        text-align: center !important;
+        margin: 0.65rem 0 0.35rem 0 !important;
       }}
-      .rb-launchpad-hero {{
-        max-width: 720px;
-        margin: 2.25rem auto 1.5rem auto;
-        text-align: center;
+      .stApp .rb-popular-label {{
+        font-size: 0.78rem !important;
+        font-weight: 500 !important;
+        color: var(--rb-muted) !important;
+        white-space: nowrap !important;
       }}
-      .rb-eyebrow {{
-        font-size: 0.75rem;
-        font-weight: 600;
-        letter-spacing: 0.06em;
-        text-transform: uppercase;
-        color: var(--rb-muted);
-        margin-bottom: 0.5rem;
-      }}
-      .rb-display-title {{
-        font-size: clamp(1.75rem, 3.6vw, 2.5rem);
-        font-weight: 700;
-        line-height: 1.15;
-        letter-spacing: -0.025em;
-        color: var(--rb-text);
-        margin: 0 0 0.75rem 0;
-      }}
-      .rb-subtitle {{
-        font-size: 0.9375rem;
-        color: var(--rb-muted);
-        margin: 0;
-      }}
-      .rb-quota-line {{
-        font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-        font-variant-numeric: tabular-nums;
-        font-size: 0.75rem;
-        color: var(--rb-muted);
-        text-align: center;
-        margin-top: 0.6rem;
-      }}
-      .rb-quota-pill {{
+      .stApp .rb-quota-pill {{
         display: inline-flex;
         align-items: center;
         gap: 6px;
-        font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
         font-variant-numeric: tabular-nums;
-        font-size: 0.75rem;
-        color: var(--rb-muted);
+        font-size: 0.75rem !important;
+        color: var(--rb-muted) !important;
         background: var(--rb-subtle);
         border: 1px solid var(--rb-border);
         border-radius: 9999px;
         padding: 4px 12px;
       }}
-      .rb-quota-pill.danger {{
-        color: var(--rb-danger);
+      .stApp .rb-quota-pill.danger {{
+        color: var(--rb-danger) !important;
         background: var(--rb-danger-subtle);
         border-color: var(--rb-danger-border);
         font-weight: 600;
       }}
+
+      /* KPI Cards & Bento Job Cards */
       .rb-kpi-card {{
         background: var(--rb-card);
         border: 1px solid var(--rb-border);
@@ -406,20 +660,20 @@ def _inject_theme_css(theme: str) -> None:
         padding: 16px 20px;
         box-shadow: var(--rb-shadow);
       }}
-      .rb-kpi-label {{
-        font-size: 0.75rem;
-        font-weight: 500;
-        color: var(--rb-muted);
-        margin: 0;
+      .stApp .rb-kpi-label {{
+        font-size: 0.75rem !important;
+        font-weight: 500 !important;
+        color: var(--rb-muted) !important;
+        margin: 0 !important;
       }}
-      .rb-kpi-value {{
-        font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-        font-variant-numeric: tabular-nums;
-        font-size: 1.75rem;
-        font-weight: 700;
-        color: var(--rb-text);
-        margin: 4px 0 0 0;
-        line-height: 1.2;
+      .stApp .rb-kpi-value {{
+        font-family: ui-monospace, SFMono-Regular, Menlo, monospace !important;
+        font-variant-numeric: tabular-nums !important;
+        font-size: 1.75rem !important;
+        font-weight: 700 !important;
+        color: var(--rb-text) !important;
+        margin: 4px 0 0 0 !important;
+        line-height: 1.2 !important;
       }}
       .rb-bento-card {{
         border-radius: 22px;
@@ -428,11 +682,11 @@ def _inject_theme_css(theme: str) -> None:
         color: var(--rb-text);
         padding: 20px;
         box-shadow: var(--rb-shadow);
-        min-height: 224px;
+        min-height: 228px;
         display: flex;
         flex-direction: column;
         justify-content: space-between;
-        margin-bottom: 12px;
+        margin-bottom: 8px;
       }}
       .rb-bento-card.inverse {{
         background: var(--rb-inverse);
@@ -447,7 +701,7 @@ def _inject_theme_css(theme: str) -> None:
         display: inline-flex;
         align-items: center;
         justify-content: center;
-        font-size: 0.75rem;
+        font-size: 0.75rem !important;
         font-weight: 700;
         background: var(--rb-subtle);
         border: 1px solid var(--rb-border);
@@ -462,7 +716,7 @@ def _inject_theme_css(theme: str) -> None:
         display: inline-block;
         border-radius: 9999px;
         padding: 3px 10px;
-        font-size: 0.75rem;
+        font-size: 0.75rem !important;
         font-weight: 500;
         background: var(--rb-subtle);
         color: var(--rb-text);
@@ -477,7 +731,7 @@ def _inject_theme_css(theme: str) -> None:
         gap: 4px;
         border-radius: 9999px;
         padding: 6px 16px;
-        font-size: 0.75rem;
+        font-size: 0.75rem !important;
         font-weight: 600;
         text-decoration: none !important;
         background: var(--rb-accent);
@@ -488,19 +742,36 @@ def _inject_theme_css(theme: str) -> None:
         background: var(--rb-text-inv);
         color: var(--rb-inverse) !important;
       }}
-      .rb-footer {{
-        margin-top: 2.5rem;
-        border-top: 1px solid var(--rb-border);
-        background: var(--rb-card);
-        border-radius: 18px;
-        padding: 16px 22px;
-        display: flex;
-        flex-wrap: wrap;
+
+      /* Unified Full-Width Footer Bar */
+      .st-key-rb_footer {{
+        margin-top: 3rem !important;
+        background-color: var(--rb-card) !important;
+        border: 1px solid var(--rb-border) !important;
+        border-radius: 18px !important;
+        padding: 12px 20px !important;
+        box-shadow: var(--rb-shadow) !important;
+      }}
+      .st-key-rb_footer [data-testid="stElementContainer"] {{
+        margin-bottom: 0 !important;
+      }}
+      .stApp .rb-footer-copy {{
+        font-size: 0.75rem !important;
+        color: var(--rb-muted) !important;
+        margin: 0 !important;
+      }}
+      .stApp .rb-footer-copy strong {{
+        color: var(--rb-text) !important;
+      }}
+      .rb-footer-sep {{
+        margin: 0 6px;
+        opacity: 0.45;
+      }}
+      .rb-footer-links {{
+        display: inline-flex;
         align-items: center;
-        justify-content: space-between;
-        gap: 12px;
-        font-size: 0.75rem;
-        color: var(--rb-muted);
+        gap: 8px;
+        flex-wrap: wrap;
       }}
       .rb-footer-link {{
         display: inline-flex;
@@ -510,10 +781,38 @@ def _inject_theme_css(theme: str) -> None:
         border: 1px solid var(--rb-border);
         background: var(--rb-subtle);
         color: var(--rb-text) !important;
-        padding: 6px 12px;
-        font-size: 0.75rem;
+        padding: 5px 12px;
+        font-size: 0.75rem !important;
         font-weight: 500;
         text-decoration: none !important;
+      }}
+      .rb-footer-link:hover {{
+        border-color: var(--rb-border-strong);
+      }}
+      .st-key-footer_owner_btn button {{
+        min-height: 31px !important;
+        padding: 4px 12px !important;
+        border-radius: 9999px !important;
+        border: 1px solid var(--rb-border) !important;
+        background-color: var(--rb-card) !important;
+        display: inline-flex !important;
+        align-items: center !important;
+        gap: 5px !important;
+      }}
+      .st-key-footer_owner_btn button::before {{
+        content: "";
+        width: 13px;
+        height: 13px;
+        flex-shrink: 0;
+        background-image: {lock_uri};
+        background-repeat: no-repeat;
+        background-position: center;
+        background-size: 13px 13px;
+      }}
+      .st-key-footer_owner_btn button p {{
+        font-size: 0.75rem !important;
+        color: var(--rb-muted) !important;
+        margin: 0 !important;
       }}
     </style>
     """
@@ -925,7 +1224,7 @@ def _render_job_grid(jobs: list[dict[str, str]], tab_prefix: str, visible_key: s
         """
 
         with col:
-            st.markdown(card_html, unsafe_allow_html=True)
+            st.markdown(_html_block(card_html), unsafe_allow_html=True)
             b1, b2 = st.columns(2)
             with b1:
                 if st.button(
@@ -979,60 +1278,82 @@ def main() -> None:
     saved_jobs = list(st.session_state["rb_saved_jobs"].values())
 
     # Top Navigation Bar (Wordmark + Slogan | Segmented Tabs | Theme + Reset)
-    with st.container():
-        nav_l, nav_c, nav_r = st.columns([3.2, 3.6, 2.2], vertical_alignment="center")
-        with nav_l:
-            b_col, s_col = st.columns([1.4, 2.2], vertical_alignment="center")
-            with b_col:
+    with st.container(key="rb_header"):
+        with st.container(
+            horizontal=True,
+            horizontal_alignment="distribute",
+            vertical_alignment="center",
+            gap="medium",
+            key="rb_header_inner",
+        ):
+            with st.container(
+                horizontal=True,
+                vertical_alignment="center",
+                gap="small",
+                width="content",
+                key="rb_brand_grp",
+            ):
                 st.button(
-                    "💼 RoleBridge",
+                    "RoleBridge",
+                    key="nav_home_btn",
                     on_click=_reset_all_callback,
                     type="tertiary",
+                    width="content",
                     help="Go to Home",
                 )
-            with s_col:
                 st.markdown(
-                    '<span style="font-size:0.75rem;color:var(--rb-muted);border-left:1px solid var(--rb-border);padding-left:10px;">Local tech. Global remote.</span>',
+                    '<span class="rb-nav-slogan">Local tech. Global remote.</span>',
                     unsafe_allow_html=True,
+                    width="content",
                 )
 
-        with nav_c:
-            tab_labels = {
-                "Pakistan": f"Pakistan ({len(pk_jobs)})",
-                "Remote": f"Remote ({len(remote_jobs)})",
-                "Saved": f"Saved ({len(saved_jobs)})",
-            }
-            chosen_tab = st.segmented_control(
-                "Workspace tabs",
-                options=["Pakistan", "Remote", "Saved"],
-                format_func=lambda k: tab_labels[k],
-                default=st.session_state["rb_tab"],
-                key="rb_tab_control",
-                label_visibility="collapsed",
-            )
-            if chosen_tab and chosen_tab != st.session_state["rb_tab"]:
-                st.session_state["rb_tab"] = chosen_tab
-                st.rerun()
+            with st.container(width="content", key="rb_tab_wrap"):
+                tab_labels = {
+                    "Pakistan": f"Pakistan ({len(pk_jobs)})",
+                    "Remote": f"Remote ({len(remote_jobs)})",
+                    "Saved": f"Saved ({len(saved_jobs)})",
+                }
+                chosen_tab = st.segmented_control(
+                    "Workspace tabs",
+                    options=["Pakistan", "Remote", "Saved"],
+                    format_func=lambda k: tab_labels[k],
+                    default=st.session_state["rb_tab"],
+                    key="rb_tab_control",
+                    label_visibility="collapsed",
+                )
+                if chosen_tab and chosen_tab != st.session_state["rb_tab"]:
+                    st.session_state["rb_tab"] = chosen_tab
+                    st.rerun()
 
-        with nav_r:
-            t_col, r_col = st.columns(2)
-            with t_col:
-                theme_icon = "☀️" if st.session_state["rb_theme"] == "dark" else "🌙"
+            with st.container(
+                horizontal=True,
+                horizontal_alignment="right",
+                vertical_alignment="center",
+                gap="small",
+                width="content",
+                key="rb_header_actions",
+            ):
+                toggle_help = (
+                    "Switch to light mode"
+                    if st.session_state["rb_theme"] == "dark"
+                    else "Switch to dark mode"
+                )
                 if st.button(
-                    theme_icon,
+                    " ",
                     key="theme_toggle_btn",
-                    help="Toggle light/dark mode",
-                    use_container_width=True,
+                    width="content",
+                    help=toggle_help,
                 ):
                     st.session_state["rb_theme"] = (
                         "light" if st.session_state["rb_theme"] == "dark" else "dark"
                     )
                     st.rerun()
-            with r_col:
+
                 st.button(
                     "Reset",
+                    key="header_reset_btn",
+                    width="content",
                     on_click=_reset_all_callback,
-                    use_container_width=True,
                 )
 
     active_tab = st.session_state["rb_tab"]
@@ -1040,10 +1361,18 @@ def main() -> None:
 
     # Search Command Bar Helper
     def _render_search_bar(centered_launchpad: bool) -> None:
-        outer = st.columns([1, 6, 1])[1] if centered_launchpad else st.container()
-        with outer:
-            with st.container(border=True):
-                c_role, c_city, c_recency, c_btn = st.columns([4.2, 2.5, 2, 1.5])
+        wrapper = (
+            st.container(key="rb_launchpad_wrap")
+            if centered_launchpad
+            else st.container(key="rb_workspace_search_wrap")
+        )
+        with wrapper:
+            with st.container(key="rb_search_card"):
+                c_role, c_city, c_recency, c_btn = st.columns(
+                    [4.3, 2.5, 2.1, 1.35],
+                    vertical_alignment="center",
+                    gap="small",
+                )
                 with c_role:
                     st.text_input(
                         "Role or Keywords",
@@ -1070,6 +1399,7 @@ def main() -> None:
                 with c_btn:
                     if st.button(
                         "Search",
+                        key="search_submit_btn",
                         type="primary",
                         disabled=is_exhausted,
                         use_container_width=True,
@@ -1086,7 +1416,7 @@ def main() -> None:
             elif centered_launchpad:
                 if is_exhausted:
                     st.markdown(
-                        f'<p class="rb-quota-line" style="color:var(--rb-danger);">You\'ve used all {search_limit} searches allowed for today. Check back at 00:00 UTC.</p>',
+                        f'<p class="rb-quota-line" style="color:var(--rb-danger) !important;">You\'ve used all {search_limit} searches allowed for today. Check back at 00:00 UTC.</p>',
                         unsafe_allow_html=True,
                     )
                 else:
@@ -1108,15 +1438,17 @@ def main() -> None:
 
     if is_launchpad:
         st.markdown(
-            """
-            <div class="rb-launchpad-hero">
-              <p class="rb-eyebrow">Local tech. Global remote.</p>
-              <h1 class="rb-display-title">Find verified tech roles in Pakistan &amp; remote</h1>
-              <p class="rb-subtitle">
-                Search live on-site and hybrid roles across Pakistan alongside worldwide remote opportunities.
-              </p>
-            </div>
-            """,
+            _html_block(
+                """
+                <div class="rb-launchpad-hero">
+                  <p class="rb-eyebrow">Local tech. Global remote.</p>
+                  <h1 class="rb-display-title">Find verified tech roles in Pakistan &amp; remote</h1>
+                  <p class="rb-subtitle">
+                    Search live on-site and hybrid roles across Pakistan alongside worldwide remote opportunities.
+                  </p>
+                </div>
+                """
+            ),
             unsafe_allow_html=True,
         )
         _render_search_bar(centered_launchpad=True)
@@ -1124,19 +1456,28 @@ def main() -> None:
         if st.session_state["rb_error"]:
             st.error(st.session_state["rb_error"])
 
-        _, chips_mid, _ = st.columns([1.2, 5.6, 1.2])
-        with chips_mid:
-            chip_cols = st.columns(len(QUICK_ROLES))
+        with st.container(
+            horizontal=True,
+            horizontal_alignment="center",
+            vertical_alignment="center",
+            wrap=True,
+            gap="small",
+            key="rb_popular_roles",
+        ):
+            st.markdown(
+                '<span class="rb-popular-label">Popular roles:</span>',
+                unsafe_allow_html=True,
+                width="content",
+            )
             for idx, role in enumerate(QUICK_ROLES):
-                with chip_cols[idx]:
-                    st.button(
-                        role,
-                        key=f"chip_{idx}",
-                        disabled=is_exhausted,
-                        on_click=_fill_role_callback,
-                        args=(role,),
-                        use_container_width=True,
-                    )
+                st.button(
+                    role,
+                    key=f"chip_{idx}",
+                    width="content",
+                    disabled=is_exhausted,
+                    on_click=_fill_role_callback,
+                    args=(role,),
+                )
     else:
         if active_tab != "Saved":
             _render_search_bar(centered_launchpad=False)
@@ -1176,11 +1517,14 @@ def main() -> None:
             left_rail, right_grid = st.columns([1.15, 3.0], gap="large")
             with left_rail:
                 with st.container(border=True):
-                    f_top, f_rst = st.columns([2, 1.4], vertical_alignment="center")
-                    with f_top:
-                        st.markdown("**Filters**")
-                    with f_rst:
-                        if st.button("Reset Filters", use_container_width=True):
+                    with st.container(
+                        horizontal=True,
+                        horizontal_alignment="distribute",
+                        vertical_alignment="center",
+                        key="rb_filters_head",
+                    ):
+                        st.markdown("**Filters**", width="content")
+                        if st.button("Reset Filters", key="rail_reset_filters_btn", width="content"):
                             sess: api_server.SessionState = st.session_state["rb_session"]
                             sess.pakistan_jobs = list(sess.raw_pakistan_jobs)
                             sess.remote_jobs = list(sess.raw_remote_jobs)
@@ -1238,27 +1582,76 @@ def main() -> None:
                 else:
                     _render_job_grid(remote_jobs, "rem", "rb_visible_remote")
 
-    # Footer
-    f_l, f_r = st.columns([3.5, 2.5], vertical_alignment="center")
-    with f_l:
-        st.markdown(
-            '<div class="rb-footer" style="margin-top:2rem;">'
-            '<span><strong>RoleBridge</strong> · Local tech. Global remote. · Made by <strong>BilalHaider</strong></span>'
-            '<div style="display:flex;gap:8px;flex-wrap:wrap;">'
-            '<a class="rb-footer-link" href="https://github.com/bilalhaider-ds" target="_blank" rel="noopener noreferrer">GitHub</a>'
-            '<a class="rb-footer-link" href="https://www.linkedin.com/in/bilalhaider-ds" target="_blank" rel="noopener noreferrer">LinkedIn</a>'
-            '</div></div>',
-            unsafe_allow_html=True,
-        )
-    with f_r:
-        st.write("")
-        if is_owner:
-            if st.button("🔒 Lock (Sign out)", key="footer_owner_logout"):
-                st.session_state["rb_is_owner"] = False
-                st.rerun()
-        else:
-            if st.button("🔒 Owner", key="footer_owner_unlock"):
-                _owner_unlock_dialog()
+    # Unified Full-Width Footer Bar
+    github_svg = (
+        '<svg viewBox="0 0 24 24" fill="currentColor" width="14" height="14" aria-hidden="true">'
+        '<path fill-rule="evenodd" clip-rule="evenodd" '
+        'd="M12 2C6.477 2 2 6.484 2 12.017c0 4.425 2.865 8.18 6.839 9.504.5.092.682-.217.682-.483 '
+        '0-.237-.008-.868-.013-1.703-2.782.605-3.369-1.343-3.369-1.343-.454-1.158-1.11-1.466-1.11-1.466-'
+        '.908-.62.069-.608.069-.608 1.003.07 1.53 1.032 1.53 1.032.892 1.53 2.341 1.088 2.91.832.092-.647.'
+        '35-1.088.636-1.338-2.22-.253-4.555-1.113-4.555-4.951 0-1.093.39-1.988 1.029-2.688-.103-.253-.446-'
+        '1.272.098-2.65 0 0 .84-.27 2.75 1.026A9.564 9.564 0 0 1 12 6.844a9.59 9.59 0 0 1 2.504.337c1.909-'
+        '1.296 2.747-1.027 2.747-1.027.546 1.379.202 2.398.1 2.651.64.7 1.028 1.595 1.028 2.688 0 3.848-'
+        '2.339 4.695-4.566 4.943.359.309.678.92.678 1.855 0 1.338-.012 2.419-.012 2.747 0 .268.18.58.688.'
+        '482A10.019 10.019 0 0 0 22 12.017C22 6.484 17.522 2 12 2Z"/></svg>'
+    )
+    linkedin_svg = (
+        '<svg viewBox="0 0 24 24" fill="currentColor" width="14" height="14" aria-hidden="true">'
+        '<path d="M19 3a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h14m-.5 '
+        '15.5v-5.3a3.26 3.26 0 0 0-3.26-3.26c-.85 0-1.84.52-2.28 1.3v-1.11h-2.79v8.37h2.79v-4.93c0-.77.'
+        '62-1.4 1.39-1.4a1.4 1.4 0 0 1 1.4 1.4v4.93h2.75M6.88 8.56a1.68 1.68 0 0 0 1.68-1.68c0-.93-.75-'
+        '1.69-1.68-1.69a1.69 1.69 0 0 0-1.69 1.69c0 .93.76 1.68 1.69 1.68m1.39 9.94v-8.37H5.5v8.37h2.77Z"/>'
+        '</svg>'
+    )
+    with st.container(key="rb_footer"):
+        with st.container(
+            horizontal=True,
+            horizontal_alignment="distribute",
+            vertical_alignment="center",
+            wrap=True,
+            gap="medium",
+            key="rb_footer_inner",
+        ):
+            st.markdown(
+                _html_block(
+                    '<p class="rb-footer-copy">'
+                    '<strong>RoleBridge</strong>'
+                    '<span class="rb-footer-sep">·</span>'
+                    'Local tech. Global remote.'
+                    '<span class="rb-footer-sep">·</span>'
+                    'Made by <strong>BilalHaider</strong>'
+                    '</p>'
+                ),
+                unsafe_allow_html=True,
+                width="content",
+            )
+            with st.container(
+                horizontal=True,
+                horizontal_alignment="right",
+                vertical_alignment="center",
+                gap="small",
+                width="content",
+                key="rb_footer_actions",
+            ):
+                st.markdown(
+                    _html_block(
+                        f'<div class="rb-footer-links">'
+                        f'<a class="rb-footer-link" href="https://github.com/bilalhaider-ds" '
+                        f'target="_blank" rel="noopener noreferrer">{github_svg}<span>GitHub</span></a>'
+                        f'<a class="rb-footer-link" href="https://www.linkedin.com/in/bilalhaider-ds" '
+                        f'target="_blank" rel="noopener noreferrer">{linkedin_svg}<span>LinkedIn</span></a>'
+                        f'</div>'
+                    ),
+                    unsafe_allow_html=True,
+                    width="content",
+                )
+                if is_owner:
+                    if st.button("Lock", key="footer_owner_btn", width="content", help="Sign out of owner mode"):
+                        st.session_state["rb_is_owner"] = False
+                        st.rerun()
+                else:
+                    if st.button("Owner", key="footer_owner_btn", width="content", help="Owner unlock"):
+                        _owner_unlock_dialog()
 
 
 if __name__ == "__main__":
