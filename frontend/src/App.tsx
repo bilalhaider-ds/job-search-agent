@@ -20,6 +20,12 @@ import {
   searchJobsApi,
   unlockOwnerApi,
 } from './services/jobSearchService';
+import {
+  getParentViewportHeight,
+  initStreamlitBridge,
+  isStreamlitEmbedded,
+  publishStreamlitFrameHeight,
+} from './services/streamlitBridge';
 import type {
   DatePostedOption,
   JobListing,
@@ -72,7 +78,9 @@ function matchesJobTypeSelection(
 
 export function App() {
   const [theme, setTheme] = useState<ThemeMode>(getInitialTheme);
-  const [sessionId, setSessionId] = useState<string | null>(null);
+  const [sessionId, setSessionId] = useState<string | null>(() =>
+    isStreamlitEmbedded() ? 'streamlit' : null
+  );
   const [quota, setQuota] = useState<QuotaStatus | null>(null);
   const [filters, setFilters] = useState<SearchFilters>(INITIAL_FILTERS);
   const [pakistanJobs, setPakistanJobs] = useState<JobListing[]>([]);
@@ -92,6 +100,8 @@ export function App() {
   const [isOwnerModalOpen, setIsOwnerModalOpen] = useState(false);
 
   const abortControllerRef = useRef<AbortController | null>(null);
+  const shellRef = useRef<HTMLDivElement | null>(null);
+  const mainInnerRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', theme);
@@ -103,6 +113,14 @@ export function App() {
   }, [theme]);
 
   useEffect(() => {
+    if (isStreamlitEmbedded()) {
+      return initStreamlitBridge((hostState) => {
+        if (hostState.quota) {
+          setQuota(hostState.quota);
+        }
+      });
+    }
+
     const controller = new AbortController();
     fetchQuotaApi({ signal: controller.signal })
       .then((data) => setQuota(data))
@@ -372,6 +390,47 @@ export function App() {
   const isQuotaExhausted =
     quota !== null && !quota.unlimited && quota.remaining === 0;
 
+  useEffect(() => {
+    if (!isStreamlitEmbedded()) return;
+    const syncHeight = () => {
+      const shell = shellRef.current;
+      const mainInner = mainInnerRef.current;
+      if (!shell || !mainInner) return;
+      const headerEl = shell.querySelector('header');
+      const footerEl = shell.querySelector('footer');
+      const headerH = headerEl ? headerEl.getBoundingClientRect().height : 0;
+      const mainH = mainInner.scrollHeight;
+      const footerH = footerEl ? footerEl.getBoundingClientRect().height : 0;
+      const naturalHeight = headerH + mainH + footerH + 88;
+      const targetHeight = Math.max(naturalHeight, getParentViewportHeight());
+      publishStreamlitFrameHeight(targetHeight);
+    };
+
+    syncHeight();
+    const rafId = window.requestAnimationFrame(syncHeight);
+    const resizeObserver =
+      typeof ResizeObserver !== 'undefined' ? new ResizeObserver(syncHeight) : null;
+    if (resizeObserver && mainInnerRef.current) {
+      resizeObserver.observe(mainInnerRef.current);
+    }
+    window.addEventListener('resize', syncHeight);
+    return () => {
+      window.cancelAnimationFrame(rafId);
+      resizeObserver?.disconnect();
+      window.removeEventListener('resize', syncHeight);
+    };
+  }, [
+    isLaunchpadPhase,
+    activeTab,
+    displayedJobs.length,
+    isLoading,
+    isRefining,
+    errorMessage,
+    mobileFiltersOpen,
+    isOwnerModalOpen,
+    theme,
+  ]);
+
   const searchBarNode = (
     <SearchFilterBar
       phase={isLaunchpadPhase ? 'launchpad' : 'workspace'}
@@ -394,7 +453,10 @@ export function App() {
 
   return (
     <MotionConfig reducedMotion="user">
-      <div className="bg-canvas-dots flex min-h-screen flex-col overflow-x-clip text-[var(--color-text-primary)]">
+      <div
+        ref={shellRef}
+        className="bg-canvas-dots flex min-h-screen flex-col overflow-x-clip text-[var(--color-text-primary)]"
+      >
         <Header
           theme={theme}
           onToggleTheme={() =>
@@ -420,8 +482,12 @@ export function App() {
           onResetAll={() => void handleResetAll()}
         />
 
-        <main className="mx-auto w-full max-w-7xl flex-1 space-y-[var(--space-4)] px-[var(--space-3)] py-[var(--space-4)] sm:space-y-[var(--space-5)] sm:px-[var(--space-6)] sm:py-[var(--space-6)] lg:px-[var(--space-8)]">
-          {isLaunchpadPhase ? (
+        <main className="mx-auto w-full max-w-7xl flex-1 px-[var(--space-3)] py-[var(--space-4)] sm:px-[var(--space-6)] sm:py-[var(--space-6)] lg:px-[var(--space-8)]">
+          <div
+            ref={mainInnerRef}
+            className="space-y-[var(--space-4)] sm:space-y-[var(--space-5)]"
+          >
+            {isLaunchpadPhase ? (
             <Launchpad
               searchBar={searchBarNode}
               isQuotaExhausted={isQuotaExhausted}
@@ -562,6 +628,7 @@ export function App() {
               </div>
             </>
           )}
+          </div>
         </main>
 
         <Footer

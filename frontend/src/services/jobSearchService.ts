@@ -6,6 +6,10 @@ import type {
   SearchFilters,
   SearchResultsPayload,
 } from '../types/job';
+import {
+  dispatchStreamlitAction,
+  isStreamlitEmbedded,
+} from './streamlitBridge';
 
 const DEFAULT_API_BASE = 'http://127.0.0.1:8000';
 
@@ -63,9 +67,34 @@ async function parseErrorResponse(response: Response): Promise<ApiRequestError> 
   );
 }
 
+function statusFromCode(code?: string): number {
+  if (!code) return 500;
+  if (code.includes('QUOTA') || code.includes('RATE_LIMITED')) return 429;
+  if (code === 'INVALID_PASSKEY') return 401;
+  if (code.includes('MISSING') || code.includes('INVALID')) return 400;
+  if (code.includes('CONFIG')) return 503;
+  return 502;
+}
+
 export async function fetchQuotaApi(options?: {
   signal?: AbortSignal;
 }): Promise<QuotaStatus> {
+  if (isStreamlitEmbedded()) {
+    const res = await dispatchStreamlitAction('quota');
+    if (options?.signal?.aborted) {
+      throw new DOMException('Aborted', 'AbortError');
+    }
+    if (!res.ok || !res.quota) {
+      throw new ApiRequestError(
+        res.message || 'Unable to load quota status.',
+        statusFromCode(res.code),
+        res.code,
+        res.quota
+      );
+    }
+    return res.quota;
+  }
+
   const response = await fetch(`${getApiBaseUrl()}/api/quota`, {
     method: 'GET',
     credentials: 'include',
@@ -84,6 +113,34 @@ export async function searchJobsApi(
   sessionId: string | null,
   options?: { signal?: AbortSignal }
 ): Promise<SearchResultsPayload> {
+  if (isStreamlitEmbedded()) {
+    const res = await dispatchStreamlitAction('search', {
+      query: filters.query.trim(),
+      city: filters.locationMode === 'remote_only' ? null : filters.city.trim() || null,
+      date_posted: filters.datePosted,
+      job_types: filters.jobTypes,
+      location_mode: filters.locationMode,
+    });
+    if (options?.signal?.aborted) {
+      throw new DOMException('Aborted', 'AbortError');
+    }
+    if (!res.ok) {
+      throw new ApiRequestError(
+        res.message || 'Unable to complete the job search. Please retry.',
+        statusFromCode(res.code),
+        res.code,
+        res.quota
+      );
+    }
+    return {
+      sessionId: 'streamlit',
+      datePosted: res.datePosted || filters.datePosted,
+      pakistanJobs: Array.isArray(res.pakistanJobs) ? res.pakistanJobs : [],
+      remoteJobs: Array.isArray(res.remoteJobs) ? res.remoteJobs : [],
+      quota: res.quota,
+    };
+  }
+
   const response = await fetch(`${getApiBaseUrl()}/api/search`, {
     method: 'POST',
     credentials: 'include',
@@ -121,6 +178,30 @@ export async function refineJobsApi(
   },
   options?: { signal?: AbortSignal }
 ): Promise<SearchResultsPayload> {
+  if (isStreamlitEmbedded()) {
+    const res = await dispatchStreamlitAction('refine', {
+      instruction: params.instruction?.trim() ?? '',
+      reset_filters: Boolean(params.resetFilters),
+    });
+    if (options?.signal?.aborted) {
+      throw new DOMException('Aborted', 'AbortError');
+    }
+    if (!res.ok) {
+      throw new ApiRequestError(
+        res.message || 'Unable to apply refinement.',
+        statusFromCode(res.code),
+        res.code,
+        res.quota
+      );
+    }
+    return {
+      sessionId: 'streamlit',
+      datePosted: res.datePosted || 'week',
+      pakistanJobs: Array.isArray(res.pakistanJobs) ? res.pakistanJobs : [],
+      remoteJobs: Array.isArray(res.remoteJobs) ? res.remoteJobs : [],
+    };
+  }
+
   const response = await fetch(`${getApiBaseUrl()}/api/refine`, {
     method: 'POST',
     credentials: 'include',
@@ -147,6 +228,11 @@ export async function refineJobsApi(
 }
 
 export async function resetSessionApi(sessionId: string | null): Promise<string | null> {
+  if (isStreamlitEmbedded()) {
+    await dispatchStreamlitAction('reset_all');
+    return 'streamlit';
+  }
+
   const response = await fetch(`${getApiBaseUrl()}/api/reset`, {
     method: 'POST',
     credentials: 'include',
@@ -165,6 +251,19 @@ export async function resetSessionApi(sessionId: string | null): Promise<string 
 export async function unlockOwnerApi(
   passkey: string
 ): Promise<{ unlimited: boolean }> {
+  if (isStreamlitEmbedded()) {
+    const res = await dispatchStreamlitAction('unlock', { passkey });
+    if (!res.ok) {
+      throw new ApiRequestError(
+        res.message || 'Unable to verify owner passkey.',
+        statusFromCode(res.code),
+        res.code,
+        res.quota
+      );
+    }
+    return { unlimited: Boolean(res.unlimited ?? true) };
+  }
+
   const response = await fetch(`${getApiBaseUrl()}/api/owner/unlock`, {
     method: 'POST',
     credentials: 'include',
@@ -180,6 +279,18 @@ export async function unlockOwnerApi(
 }
 
 export async function logoutOwnerApi(): Promise<{ unlimited: boolean }> {
+  if (isStreamlitEmbedded()) {
+    const res = await dispatchStreamlitAction('logout');
+    if (!res.ok) {
+      throw new ApiRequestError(
+        res.message || 'Unable to sign out.',
+        statusFromCode(res.code),
+        res.code
+      );
+    }
+    return { unlimited: Boolean(res.unlimited ?? false) };
+  }
+
   const response = await fetch(`${getApiBaseUrl()}/api/owner/logout`, {
     method: 'POST',
     credentials: 'include',
